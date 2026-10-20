@@ -13,6 +13,7 @@
 - 回复：HTTP 接口回复访客，`client_msg_id` 幂等，失败自动兜底
 - 转人工：关键词直达人工，Agent 也可主动要求转人工
 - 工具：对外提供「发消息 / 转人工 / 拉历史」接口，供豆包智能体回调
+- MCP：内置 Streamable HTTP 适配层，豆包工作桌面版可直接添加为自定义连接器
 
 ## 目录结构
 
@@ -25,7 +26,10 @@ doubao-plugin/
 │   ├── agent.js          Agent 适配器：echo / webhook / ark
 │   ├── session-store.js  会话上下文（内存，带 TTL 与容量上限）
 │   ├── queue.js          会话级串行 + 全局并发控制
-│   ├── http-server.js    健康检查与工具接口
+│   ├── http-server.js    健康检查、REST 工具接口与 MCP 路由
+│   ├── mcp-server.js     MCP 适配层（Streamable HTTP + JSON-RPC 2.0）
+│   ├── tools.js          工具实现（REST 与 MCP 共用）
+│   ├── http-util.js      HTTP 工具与鉴权
 │   ├── logger.js         JSON 结构化日志
 │   └── uuid.js           UUID v7（WS 首帧要求）
 ├── test/e2e.mjs          端到端回归（真实服务端 + 真实访客会话）
@@ -185,6 +189,48 @@ curl -X POST http://127.0.0.1:18090/tools/send_message \
 
 > `TOOL_TOKEN` 为空时，工具接口只接受本机请求，避免被公网滥用。
 
+## 在豆包工作中接入（MCP）
+
+插件内置 MCP 适配层（Streamable HTTP + JSON-RPC 2.0），可把三个工具直接挂到支持 MCP 的客户端（如豆包工作桌面版）。
+
+1. 启动插件（`MCP_ENABLED=true` 默认开启）。
+2. 打开豆包工作桌面版 → 左侧「技能 · 连接器 · 伙伴」→ 右上角「添加」→「新建自定义连接器」。
+3. 传输类型选择 `HTTP`，MCP 服务器 URL 填：
+
+```
+http://127.0.0.1:18090/mcp
+```
+
+4. 保存后即可在对话中调用：
+   - `send_message`：给访客发消息
+   - `transfer_to_human`：转人工
+   - `get_messages`：读取会话历史
+
+> 豆包工作的自定义连接器**仅桌面端、仅本机生效**，不会同步到手机或网页。连接器只能让豆包“调用工具”，不会把访客消息主动推给豆包；需要全自动托管请使用 `AGENT_MODE=ark` 或 `webhook`。
+
+命令行自测：
+
+```bash
+# 初始化（返回 serverInfo、protocolVersion，并带回 Mcp-Session-Id）
+curl -s http://127.0.0.1:18090/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1.0.0"}}}'
+
+# 工具列表
+curl -s http://127.0.0.1:18090/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+
+# 调用发消息
+curl -s http://127.0.0.1:18090/mcp \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send_message","arguments":{"session_id":"01a1...","content":"已为您登记"}}}'
+```
+
+配置了 `TOOL_TOKEN` 时，每个请求都要加 `-H 'Authorization: Bearer <TOOL_TOKEN>'`。豆包工作连接器若支持自定义 Header，可填入同样的 Bearer 令牌；不支持时请将 `TOOL_TOKEN` 留空并保持 `PLUGIN_HOST=127.0.0.1`（仅本机可访问）。
+
+MCP 协议版本兼容 `2024-11-05` / `2025-03-26` / `2025-06-18`；仅支持 POST 请求-响应模式，不提供服务端主动推送的 SSE 流（GET 返回 405）。
+
 ## 可靠性设计
 
 | 风险 | 处理 |
@@ -212,7 +258,8 @@ curl -X POST http://127.0.0.1:18090/tools/send_message \
 | `HISTORY_LIMIT` | 带给 Agent 的历史条数 | `8` |
 | `MAX_CONCURRENCY` | 全局并发 | `8` |
 | `PLUGIN_HOST` / `PLUGIN_PORT` | 插件 HTTP 监听 | `127.0.0.1:18090` |
-| `TOOL_TOKEN` | 工具接口鉴权 | 空（仅本机） |
+| `TOOL_TOKEN` | 工具接口/MCP 鉴权 | 空（仅本机） |
+| `MCP_ENABLED` / `MCP_PATH` | MCP 适配层开关与路径 | `true` / `/mcp` |
 
 ## 部署
 
@@ -248,6 +295,8 @@ WantedBy=multi-user.target
 | 访客收不到回复，健康检查 `replied` 不增长 | 会话是否已转人工（`serve_type=2`）；`counters.failed` 是否增长 |
 | 日志出现 `重复推送已忽略` | 正常去重，说明重连后服务端重投 |
 | 工具接口 401 | `TOOL_TOKEN` 不一致；未配置时只允许本机访问 |
+| MCP 客户端连不上或 401 | 确认 `MCP_ENABLED=true`；配置了 `TOOL_TOKEN` 时客户端需带 Bearer Header，否则留空仅本机使用 |
+| MCP GET 返回 405 | 正常：适配层只支持 POST 请求-响应，不提供 SSE 推流 |
 
 日志为 JSON lines，直接 `tail -f` 或用 `jq` 过滤：
 

@@ -45,6 +45,12 @@ const list = (key, def = '') =>
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+const normalizePath = (value, def = '/mcp') => {
+  let path = String(value || def).trim();
+  if (!path) path = def;
+  if (!path.startsWith('/')) path = `/${path}`;
+  return path.replace(/\/+$/, '') || '/';
+};
 
 const AGENT_MODES = ['echo', 'webhook', 'ark'];
 
@@ -79,6 +85,12 @@ export function loadConfig() {
   const timeoutMs = int('AGENT_TIMEOUT_MS', 25000);
   if (timeoutMs < 3000 || timeoutMs > 40000) {
     fail('AGENT_TIMEOUT_MS 建议在 3000-40000 之间（服务端 45s 未回复会兜底）');
+  }
+
+  const mcpEnabled = bool('MCP_ENABLED', true);
+  const mcpPath = normalizePath(str('MCP_PATH', '/mcp'));
+  if (mcpEnabled && (mcpPath === '/' || mcpPath === '/healthz' || mcpPath.startsWith('/tools'))) {
+    fail('MCP_PATH 不能与 /、/healthz、/tools 路由冲突');
   }
 
   return {
@@ -125,6 +137,10 @@ export function loadConfig() {
       host: str('PLUGIN_HOST', '127.0.0.1'),
       port: int('PLUGIN_PORT', 18090),
       toolToken: str('TOOL_TOKEN')
+    },
+    mcp: {
+      enabled: mcpEnabled,
+      path: mcpPath
     }
   };
 }

@@ -29,6 +29,11 @@
       "id": "im.history.read",
       "name": "读取会话历史",
       "description": "调用 GET /api/v1/bot/sessions/{id}/messages 为 Agent 补充多轮上下文"
+    },
+    {
+      "id": "mcp.tools",
+      "name": "MCP 工具适配",
+      "description": "通过 MCP（Streamable HTTP）向豆包工作等客户端暴露发消息/转人工/拉历史工具"
     }
   ],
   "events": {
@@ -63,10 +68,18 @@
     { "key": "WEBHOOK_URL", "required": false, "description": "AGENT_MODE=webhook 时豆包智能体的回调地址" },
     { "key": "ARK_API_KEY", "required": false, "description": "AGENT_MODE=ark 时火山方舟 API Key" },
     { "key": "ARK_MODEL", "required": false, "description": "AGENT_MODE=ark 时推理接入点/模型 ID" },
-    { "key": "TOOL_TOKEN", "required": false, "description": "工具接口鉴权令牌，为空时仅允许本机访问" }
+    { "key": "TOOL_TOKEN", "required": false, "description": "工具接口鉴权令牌，为空时仅允许本机访问" },
+    { "key": "MCP_ENABLED", "required": false, "description": "是否启用 /mcp 适配层，默认 true" },
+    { "key": "MCP_PATH", "required": false, "description": "MCP 端点路径，默认 /mcp" }
   ],
+  "mcp": {
+    "transport": "streamable-http",
+    "path": "/mcp",
+    "tools": ["send_message", "transfer_to_human", "get_messages"]
+  },
   "endpoints": {
     "health": "GET /healthz",
+    "mcp": "POST /mcp",
     "webhook_inbound": "POST /tools/send_message",
     "openapi": "openapi.json"
   }

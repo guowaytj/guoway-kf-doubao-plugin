@@ -195,6 +195,24 @@ async function toolSend(content) {
   assert(res.status === 200 && json.code === 0, '工具接口发送消息', `msg_id=${json.data?.msg_id || ''}`);
 }
 
+async function mcpCall(method, params, id = 1) {
+  const res = await fetch(`${PLUGIN_BASE}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${TOOL_TOKEN}`
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id, method, params })
+  });
+  const text = await res.text();
+  return {
+    status: res.status,
+    sessionId: res.headers.get('mcp-session-id'),
+    json: text ? JSON.parse(text) : null
+  };
+}
+
 async function run() {
   console.log('豆包办公插件 E2E 回归开始');
   console.log(`  服务端: ${IM_BASE_URL}`);
@@ -225,6 +243,97 @@ async function run() {
     '工具接口消息送达访客'
   );
   pass('工具接口消息已送达访客');
+
+  // 2.1) MCP 适配层：初始化、通知与工具列表
+  const init = await mcpCall('initialize', {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'e2e', version: '1.0.0' }
+  });
+  assert(
+    init.status === 200 && init.json?.result?.serverInfo?.name === 'doubao-office-im-plugin',
+    'MCP 初始化',
+    `protocol=${init.json?.result?.protocolVersion}`
+  );
+  assert(Boolean(init.sessionId), 'MCP 返回会话 ID', String(init.sessionId || '').slice(0, 8));
+
+  const initializedRes = await fetch(`${PLUGIN_BASE}/mcp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${TOOL_TOKEN}`
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })
+  });
+  assert(initializedRes.status === 202, 'MCP initialized 通知被接受');
+
+  const listed = await mcpCall('tools/list', {}, 2);
+  const toolNames = (listed.json?.result?.tools || []).map((tool) => tool.name);
+  assert(
+    toolNames.length === 3 && toolNames.includes('send_message'),
+    'MCP 工具列表',
+    toolNames.join(',')
+  );
+
+  // 2.2) MCP 调用 send_message
+  const mcpSent = await mcpCall(
+    'tools/call',
+    {
+      name: 'send_message',
+      arguments: { session_id: sessionId, content: '这是通过 MCP 工具发送的消息' }
+    },
+    3
+  );
+  const mcpText = mcpSent.json?.result?.content?.[0]?.text || '';
+  assert(!mcpSent.json?.result?.isError && mcpText.includes('msg_id'), 'MCP send_message 调用成功');
+  await waitForReply(
+    (m) => Number(m.send_type) === 3 && String(m.content).includes('通过 MCP 工具发送'),
+    10000,
+    'MCP 消息送达访客'
+  );
+  pass('MCP 消息已送达访客');
+
+  // 2.3) MCP 读取会话历史
+  const mcpHistory = await mcpCall(
+    'tools/call',
+    { name: 'get_messages', arguments: { session_id: sessionId, page: 1, page_size: 10 } },
+    4
+  );
+  let historyPayload = {};
+  try {
+    historyPayload = JSON.parse(mcpHistory.json?.result?.content?.[0]?.text || '{}');
+  } catch {
+    historyPayload = {};
+  }
+  assert(
+    Array.isArray(historyPayload.list) && historyPayload.list.length > 0,
+    'MCP 读取会话历史',
+    `total=${historyPayload.total}`
+  );
+
+  // 2.4) MCP 错误处理与鉴权
+  const badTool = await mcpCall('tools/call', { name: 'not_exists', arguments: {} }, 5);
+  assert(badTool.json?.error?.code === -32602, 'MCP 未知工具返回 -32602');
+  const badArgs = await mcpCall(
+    'tools/call',
+    { name: 'send_message', arguments: { session_id: sessionId } },
+    6
+  );
+  assert(badArgs.json?.result?.isError === true, 'MCP 参数缺失返回 isError');
+
+  const unauth = await fetch(`${PLUGIN_BASE}/mcp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'ping' })
+  });
+  assert(unauth.status === 401, 'MCP 未携带令牌被拒绝');
+
+  const mcpGet = await fetch(`${PLUGIN_BASE}/mcp`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${TOOL_TOKEN}` }
+  });
+  assert(mcpGet.status === 405, 'MCP GET 返回 405（不提供 SSE 推流）');
 
   // 3) 关键词转人工
   await sendVisitorMessage('麻烦帮我转人工客服');
