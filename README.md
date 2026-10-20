@@ -95,9 +95,12 @@ curl http://127.0.0.1:18090/healthz
 ### 5. 端到端回归（可选）
 
 ```bash
-# 需要客服服务已启动，且本机可用 mysql/redis
+# 需要客服测试实例已启动，且本机可用 mysql/redis
+ADMIN_ACCOUNT=admin ADMIN_PASSWORD=你的密码 \
 IM_BASE_URL=http://127.0.0.1:18080 npm run test:e2e
 ```
+
+> `ADMIN_ACCOUNT` / `ADMIN_PASSWORD` 必须显式传入，请使用测试环境账号，不要指向生产库。
 
 脚本会自动创建临时 Bot、启动插件、模拟访客会话，验证「接收 → 回复 / 工具发消息 / 关键词转人工 / 转人工后拒绝回复」，结束后删除 Bot。
 
@@ -310,3 +313,9 @@ npm start | jq -c 'select(.level!="info")'
 - 日志不输出密钥与 token，`bot_id` / `session_id` 做了掩码
 - 生产环境请为工具接口配置强随机 `TOOL_TOKEN`，并通过反向代理启用 HTTPS
 - Bot 仅能操作本租户会话，转人工后服务端会拒绝 Bot 继续回复（409）
+
+## 开源许可
+
+本项目基于 [MIT License](LICENSE) 开源，可自由使用、修改与分发（需保留版权声明）。
+
+果唯云客服服务端为闭源商业软件，不在本仓库范围内；插件仅通过公开的 Bot HTTP / WebSocket 协议与其通信。

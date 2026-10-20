@@ -4,6 +4,23 @@
   "private": true,
   "type": "module",
   "description": "豆包办公插件：通过 WebSocket 接收果唯云客服 Bot 消息，交给豆包 / 自建 Agent 处理后回复访客",
+  "license": "MIT",
+  "author": "Guoway",
+  "repository": {
+    "type": "git",
+    "url": "git+https://gitee.com/templi/guoway-kf-doubao-plugin.git"
+  },
+  "homepage": "https://gitee.com/templi/guoway-kf-doubao-plugin",
+  "bugs": {
+    "url": "https://gitee.com/templi/guoway-kf-doubao-plugin/issues"
+  },
+  "keywords": [
+    "doubao",
+    "mcp",
+    "customer-service",
+    "websocket",
+    "coze"
+  ],
   "engines": {
     "node": ">=18.17"
   },

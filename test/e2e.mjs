@@ -4,11 +4,13 @@
  *
  * 前置条件：
  *   - 客服服务已启动（默认 http://127.0.0.1:18080）
- *   - 可用超级管理员账号（默认 admin / admin123）
+ *   - 测试环境超级管理员账号（通过 ADMIN_ACCOUNT / ADMIN_PASSWORD 传入）
  *
  * 用法：
- *   npm run test:e2e
- *   IM_BASE_URL=http://127.0.0.1:8080 npm run test:e2e
+ *   ADMIN_ACCOUNT=admin ADMIN_PASSWORD=你的密码 npm run test:e2e
+ *   IM_BASE_URL=http://127.0.0.1:8080 ADMIN_ACCOUNT=... ADMIN_PASSWORD=... npm run test:e2e
+ *
+ * 注意：ADMIN_ACCOUNT / ADMIN_PASSWORD 必须显式传入，请使用测试环境账号，不要指向生产。
  *
  * 测试会自动创建临时 Bot、启动插件子进程、模拟访客会话，结束后删除 Bot。
  */
@@ -19,8 +21,8 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const IM_BASE_URL = (process.env.IM_BASE_URL || 'http://127.0.0.1:18080').replace(/\/+$/, '');
-const ADMIN_ACCOUNT = process.env.ADMIN_ACCOUNT || 'admin';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
+const ADMIN_ACCOUNT = process.env.ADMIN_ACCOUNT || '';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
 const PLUGIN_PORT = Number(process.env.PLUGIN_PORT || 18091);
 const TOOL_TOKEN = `e2e-tool-${Date.now()}`;
 const PLUGIN_BASE = `http://127.0.0.1:${PLUGIN_PORT}`;
@@ -68,6 +70,9 @@ async function api(method, url, { token, body } = {}) {
 }
 
 async function adminLogin() {
+  if (!ADMIN_ACCOUNT || !ADMIN_PASSWORD) {
+    throw new Error('缺少 ADMIN_ACCOUNT / ADMIN_PASSWORD 环境变量（测试环境管理员账号）');
+  }
   const { status, json } = await api('POST', '/api/v1/login', {
     body: { account: ADMIN_ACCOUNT, password: ADMIN_PASSWORD }
   });
