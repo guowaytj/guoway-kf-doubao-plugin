@@ -1,0 +1,263 @@
+# 豆包办公插件（果唯云客服桥接）
+
+把果唯云客服的访客消息实时交给豆包办公智能体 / 豆包大模型处理，并把处理结果回复给访客。插件本身是一个独立 Node 进程，不侵入客服服务端。
+
+```
+访客 ──消息──▶ 果唯云客服 ──WebSocket 推送──▶ 本插件 ──▶ 豆包办公智能体 / 豆包大模型
+                    ▲                                              │
+                    └────────── POST /api/v1/bot/messages ◀────────┘
+```
+
+- 接收：WebSocket 订阅 `bot_message_receive`，断线自动重连
+- 处理：三种 Agent 模式（回显 / Webhook 智能体 / 豆包 Ark 大模型）
+- 回复：HTTP 接口回复访客，`client_msg_id` 幂等，失败自动兜底
+- 转人工：关键词直达人工，Agent 也可主动要求转人工
+- 工具：对外提供「发消息 / 转人工 / 拉历史」接口，供豆包智能体回调
+
+## 目录结构
+
+```
+doubao-plugin/
+├── src/
+│   ├── index.js          入口：编排消息、队列、兜底、退出
+│   ├── config.js         环境变量 / .env 加载与校验
+│   ├── im-client.js      Bot 协议：token、WS 认证、重连、发送、转人工、历史
+│   ├── agent.js          Agent 适配器：echo / webhook / ark
+│   ├── session-store.js  会话上下文（内存，带 TTL 与容量上限）
+│   ├── queue.js          会话级串行 + 全局并发控制
+│   ├── http-server.js    健康检查与工具接口
+│   ├── logger.js         JSON 结构化日志
+│   └── uuid.js           UUID v7（WS 首帧要求）
+├── test/e2e.mjs          端到端回归（真实服务端 + 真实访客会话）
+├── plugin.json           插件清单（能力、配置、工具）
+├── openapi.json          工具接口 OpenAPI（供智能体平台导入）
+└── .env.example          配置模板
+```
+
+## 快速开始
+
+### 1. 创建 Bot
+
+登录企业管理后台 →「AI 机器人（Bot）」→ 新建机器人 → 启用，保存 **Bot ID** 与 **Bot Secret**（密钥仅展示一次）。
+
+### 2. 配置插件
+
+```bash
+cd doubao-plugin
+cp .env.example .env
+npm install
+```
+
+编辑 `.env`：
+
+```ini
+IM_BASE_URL=http://127.0.0.1:8080
+BOT_ID=你的 Bot ID
+BOT_SECRET=你的 Bot 密钥
+AGENT_MODE=echo
+```
+
+### 3. 启动
+
+```bash
+npm start
+```
+
+看到 `WebSocket 已认证` 即接入成功。此时访客在网页端发消息，插件会回显：
+
+```
+【豆包办公插件】已收到：你好，我想咨询价格
+```
+
+> 注意：同一个 Bot 只保留最新一条连接。如果同时启动多个插件实例，先启动的会被踢下线。
+
+### 4. 验证
+
+```bash
+curl http://127.0.0.1:18090/healthz
+```
+
+```json
+{
+  "ok": true,
+  "agent_mode": "echo",
+  "counters": { "received": 3, "replied": 3, "failed": 0, "transferred": 0 },
+  "im": { "connected": true, "bot_id": "..." }
+}
+```
+
+`replied` 统计所有成功发出的回复，包括 Agent 回复、兜底文案与工具接口主动发送的消息；`transferred` 包含关键词、Agent 请求与工具接口三种转人工来源。
+
+### 5. 端到端回归（可选）
+
+```bash
+# 需要客服服务已启动，且本机可用 mysql/redis
+IM_BASE_URL=http://127.0.0.1:18080 npm run test:e2e
+```
+
+脚本会自动创建临时 Bot、启动插件、模拟访客会话，验证「接收 → 回复 / 工具发消息 / 关键词转人工 / 转人工后拒绝回复」，结束后删除 Bot。
+
+## 三种 Agent 模式
+
+### echo（默认）
+
+原样回显，用于验证链路。生产环境请切换到下面两种之一。
+
+### webhook（推荐：接入豆包办公智能体）
+
+把消息 POST 给你的智能体/自建 Agent：
+
+```ini
+AGENT_MODE=webhook
+WEBHOOK_URL=https://your-agent.example.com/invoke
+WEBHOOK_TOKEN=可选的 Bearer 令牌
+```
+
+请求：
+
+```json
+{
+  "session_id": "019a...",
+  "visitor_id": "019a...",
+  "visitor_name": "访客",
+  "msg_id": "019a...",
+  "message": "你们支持私有化部署吗？",
+  "history": [
+    { "role": "user", "content": "你好" },
+    { "role": "assistant", "content": "您好，请问有什么可以帮您？" }
+  ]
+}
+```
+
+响应支持三种形态：
+
+```json
+{ "reply": "支持，私有化部署请联系商务。" }
+```
+
+```json
+{ "transfer": true, "reason": "需要报价" }
+```
+
+```
+纯文本内容（非 JSON 时整体作为回复）
+```
+
+### ark（豆包大模型直连）
+
+走火山方舟 OpenAI 兼容接口：
+
+```ini
+AGENT_MODE=ark
+ARK_API_KEY=你的方舟 API Key
+ARK_MODEL=你的推理接入点 ID
+ARK_BASE_URL=https://ark.cn-beijing.volces.com/api/v3
+AGENT_SYSTEM_PROMPT=你是企业的在线客服助手，回答简洁礼貌，不确定时引导转人工。
+```
+
+插件会把系统提示词 + 最近 `HISTORY_LIMIT` 轮对话 + 当前消息一起发给模型。
+
+## 与豆包办公的对接方式
+
+插件提供了两条互补的通路，按豆包侧支持的能力选择：
+
+1. **事件回调（接收消息）**：插件把访客消息 POST 到你的智能体 Webhook（`AGENT_MODE=webhook`）。适用于豆包办公智能体提供 HTTP 调用入口的场景。
+2. **工具回调（主动发消息）**：把 `openapi.json` 导入为自定义插件/工具，智能体即可调用：
+   - `send_message`：给访客发消息
+   - `transfer_to_human`：转人工
+   - `get_messages`：拉取会话上下文
+
+工具接口默认监听 `127.0.0.1:18090`。供外部平台调用时：
+
+```ini
+PLUGIN_HOST=0.0.0.0
+TOOL_TOKEN=一个足够随机的令牌
+```
+
+调用示例：
+
+```bash
+curl -X POST http://127.0.0.1:18090/tools/send_message \
+  -H 'Authorization: Bearer 你的TOOL_TOKEN' \
+  -H 'Content-Type: application/json' \
+  -d '{"session_id":"019a...","content":"已为您登记，稍后商务会联系您。"}'
+```
+
+> `TOOL_TOKEN` 为空时，工具接口只接受本机请求，避免被公网滥用。
+
+## 可靠性设计
+
+| 风险 | 处理 |
+| --- | --- |
+| 服务端 45s 未收到回复会兜底 | Agent 默认 25s 超时，超时立刻发兜底文案（可配置自动转人工） |
+| 网络重试导致重复发送 | `client_msg_id` 使用访客消息 `msg_id`，服务端 24h 幂等 |
+| 断线重连后消息重复推送 | 本地按 `msg_id` 去重（10 分钟窗口） |
+| 同一会话连发多条导致乱序 | 会话级串行队列，全局并发上限 `MAX_CONCURRENCY` |
+| 多个插件实例重复消费 | 服务端保证同一 Bot 单活连接，旧连接被踢下线 |
+| 密钥重置 / Bot 禁用 | 服务端断开连接；插件按退避重连并提示授权失效 |
+| Agent 异常 / 返回空 | 发送兜底文案，可选自动转人工 |
+| 图片/文件等非文本消息 | 默认提示后转人工（`TRANSFER_ON_UNSUPPORTED`） |
+
+## 配置项
+
+完整配置见 [.env.example](.env.example)，关键项：
+
+| 变量 | 说明 | 默认 |
+| --- | --- | --- |
+| `IM_BASE_URL` | 客服系统地址 | `http://127.0.0.1:8080` |
+| `BOT_ID` / `BOT_SECRET` | Bot 凭证 | 必填 |
+| `AGENT_MODE` | `echo` / `webhook` / `ark` | `echo` |
+| `AGENT_TIMEOUT_MS` | 单条消息处理超时 | `25000` |
+| `AUTO_TRANSFER_KEYWORDS` | 命中即转人工的关键词 | `转人工,人工客服,找人工,人工` |
+| `HISTORY_LIMIT` | 带给 Agent 的历史条数 | `8` |
+| `MAX_CONCURRENCY` | 全局并发 | `8` |
+| `PLUGIN_HOST` / `PLUGIN_PORT` | 插件 HTTP 监听 | `127.0.0.1:18090` |
+| `TOOL_TOKEN` | 工具接口鉴权 | 空（仅本机） |
+
+## 部署
+
+```bash
+# 后台运行
+nohup npm start > plugin.out 2>&1 &
+```
+
+systemd 示例：
+
+```ini
+[Unit]
+Description=Doubao Office IM Plugin
+After=network.target
+
+[Service]
+WorkingDirectory=/opt/im-system/doubao-plugin
+ExecStart=/usr/bin/node src/index.js
+Restart=always
+RestartSec=3
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=multi-user.target
+```
+
+## 排障
+
+| 现象 | 排查方向 |
+| --- | --- |
+| 日志反复 `Bot 凭证无效` | Bot 是否被禁用；密钥是否被重置（重置后旧密钥立即失效） |
+| `WebSocket 认证失败` | `BOT_ID` 是否为 Bot 的 `bot_id`（不是数据库主键 id） |
+| 访客收不到回复，健康检查 `replied` 不增长 | 会话是否已转人工（`serve_type=2`）；`counters.failed` 是否增长 |
+| 日志出现 `重复推送已忽略` | 正常去重，说明重连后服务端重投 |
+| 工具接口 401 | `TOOL_TOKEN` 不一致；未配置时只允许本机访问 |
+
+日志为 JSON lines，直接 `tail -f` 或用 `jq` 过滤：
+
+```bash
+npm start | jq -c 'select(.level!="info")'
+```
+
+## 安全说明
+
+- `.env` 已加入 `.gitignore`，不要把 `BOT_SECRET` / `ARK_API_KEY` 提交到仓库
+- 日志不输出密钥与 token，`bot_id` / `session_id` 做了掩码
+- 生产环境请为工具接口配置强随机 `TOOL_TOKEN`，并通过反向代理启用 HTTPS
+- Bot 仅能操作本租户会话，转人工后服务端会拒绝 Bot 继续回复（409）

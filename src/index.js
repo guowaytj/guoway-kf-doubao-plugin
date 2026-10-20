@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+/**
+ * 豆包办公插件入口。
+ *
+ * 链路：访客消息 → 服务端 Bot WebSocket 推送 → 本插件 → Agent（豆包模型 / 智能体 Webhook）
+ *       → 调用 /api/v1/bot/messages 回复访客（或转人工）。
+ *
+ * 设计要点：
+ *   - 同一会话串行处理，回复不乱序；全局并发受控
+ *   - client_msg_id 使用访客消息的 msg_id，网络重试不会重复发消息
+ *   - 本地按 msg_id 去重，断线重连后的重复推送不会触发二次回复
+ *   - Agent 30s 内超时兜底，保证早于服务端 45s 的投递确认窗口
+ */
+import { loadConfig } from './config.js';
+import { logger, maskId } from './logger.js';
+import { ImClient } from './im-client.js';
+import { createAgent } from './agent.js';
+import { SessionStore } from './session-store.js';
+import { KeyedQueue } from './queue.js';
+import { createPluginServer } from './http-server.js';
+
+const config = loadConfig();
+logger.setLevel(config.logLevel);
+
+const startedAt = Date.now();
+const stats = {
+  received: 0,
+  ignored: 0,
+  replied: 0,
+  failed: 0,
+  transferred: 0,
+  duplicates: 0
+};
+
+const sessionStore = new SessionStore();
+const queue = new KeyedQueue({ concurrency: config.reply.maxConcurrency });
+const agent = createAgent(config);
+
+// ---------------------------------------------------------------- 去重
+
+const DEDUP_TTL_MS = 10 * 60 * 1000;
+const DEDUP_MAX = 2000;
+const seenMessages = new Map();
+
+function isDuplicate(msgId) {
+  const now = Date.now();
+  if (seenMessages.size > DEDUP_MAX) {
+    for (const [id, ts] of seenMessages) {
+      if (now - ts > DEDUP_TTL_MS) seenMessages.delete(id);
+    }
+  }
+  const prev = seenMessages.get(msgId);
+  if (prev && now - prev < DEDUP_TTL_MS) return true;
+  seenMessages.set(msgId, now);
+  return false;
+}
+
+// ---------------------------------------------------------------- 消息处理
+
+const im = new ImClient(config, { onMessage: handleIncoming });
+
+function matchTransferKeyword(text) {
+  const lower = String(text || '').toLowerCase();
+  return config.reply.keywords.find((kw) => kw && lower.includes(kw.toLowerCase()));
+}
+
+async function transfer(sessionId, reason) {
+  await im.transferToHuman(sessionId);
+  stats.transferred += 1;
+  logger.info('已转人工', { session_id: maskId(sessionId), reason });
+}
+
+async function loadHistory(sessionId) {
+  if (config.reply.historyLimit <= 0) return [];
+  if (sessionStore.has(sessionId)) return sessionStore.get(sessionId);
+  try {
+    const list = await im.getMessages(sessionId, { page: 1, pageSize: config.reply.historyLimit });
+    const turns = list
+      .map((m) => {
+        const sendType = Number(m.send_type);
+        if (!m.content) return null;
+        if (sendType === 1) return { role: 'user', content: String(m.content) };
+        if (sendType === 2 || sendType === 3) return { role: 'assistant', content: String(m.content) };
+        return null;
+      })
+      .filter(Boolean);
+    sessionStore.hydrate(sessionId, turns);
+    return sessionStore.get(sessionId);
+  } catch (err) {
+    logger.warn('拉取历史消息失败，仅使用当前消息', { session_id: maskId(sessionId), err });
+    return [];
+  }
+}
+
+function handleIncoming(data) {
+  const msgId = String(data?.msg_id || '');
+  const sessionId = String(data?.session_id || '');
+  if (!msgId || !sessionId) {
+    stats.ignored += 1;
+    logger.warn('收到缺少 msg_id/session_id 的事件，已忽略');
+    return;
+  }
+
+  if (isDuplicate(msgId)) {
+    stats.duplicates += 1;
+    logger.info('重复推送已忽略', { msg_id: msgId, session_id: maskId(sessionId) });
+    return;
+  }
+
+  // 仅处理机器人阶段：已转人工/已关闭的会话不再由 Bot 接管
+  const serveStatus = Number(data.serve_status ?? 0);
+  const serveType = Number(data.serve_type ?? 0);
+  if (serveStatus !== 0 || serveType === 2) {
+    stats.ignored += 1;
+    logger.debug('非机器人阶段消息已忽略', { session_id: maskId(sessionId), serve_status: serveStatus, serve_type: serveType });
+    return;
+  }
+
+  stats.received += 1;
+
+  const msgType = Number(data.msg_type || 1);
+  const text = String(data.content || '').trim();
+  const visitorName = String(data.visitor_name || '访客');
+
+  queue
+    .run(sessionId, async () => {
+      // 非文本消息：按配置转人工或给出提示
+      if (msgType !== 1 && msgType !== 6) {
+        const hint = '已收到您的文件/图片，正在为您转接人工客服，请稍候。';
+        await im.sendMessage({ sessionId, content: hint, clientMsgId: msgId });
+        stats.replied += 1;
+        if (config.reply.transferOnUnsupported) {
+          await transfer(sessionId, 'unsupported_message_type');
+        }
+        return;
+      }
+
+      if (!text) {
+        stats.ignored += 1;
+        return;
+      }
+
+      const keyword = matchTransferKeyword(text);
+      if (keyword) {
+        await transfer(sessionId, `keyword:${keyword}`);
+        return;
+      }
+
+      const history = await loadHistory(sessionId);
+      let result;
+      try {
+        result = await agent.handle({
+          sessionId,
+          visitorId: String(data.visitor_id || ''),
+          visitorName,
+          text,
+          msgId,
+          history
+        });
+      } catch (err) {
+        stats.failed += 1;
+        logger.error('Agent 处理失败，发送兜底提示', { session_id: maskId(sessionId), agent: agent.name, err });
+        await im.sendMessage({ sessionId, content: config.reply.fallback, clientMsgId: `${msgId}-fallback` });
+        stats.replied += 1;
+        if (config.reply.transferOnError) {
+          await transfer(sessionId, 'agent_error');
+        }
+        return;
+      }
+
+      if (result?.transfer) {
+        await transfer(sessionId, result.reason || 'agent_requested');
+        return;
+      }
+
+      let reply = String(result?.reply || '').trim();
+      if (!reply) {
+        reply = config.reply.fallback;
+        stats.failed += 1;
+        logger.warn('Agent 返回空回复，使用兜底文案', { session_id: maskId(sessionId), agent: agent.name });
+      }
+
+      await im.sendMessage({ sessionId, content: reply, clientMsgId: msgId });
+      sessionStore.append(sessionId, 'user', text);
+      sessionStore.append(sessionId, 'assistant', reply);
+      stats.replied += 1;
+      logger.info('已回复访客', {
+        session_id: maskId(sessionId),
+        msg_id: msgId,
+        agent: agent.name,
+        reply_len: reply.length
+      });
+    })
+    .catch(async (err) => {
+      stats.failed += 1;
+      logger.error('处理消息失败', { session_id: maskId(sessionId), msg_id: msgId, err });
+      try {
+        await im.sendMessage({ sessionId, content: config.reply.fallback, clientMsgId: `${msgId}-fallback` });
+        stats.replied += 1;
+      } catch (sendErr) {
+        logger.error('兜底消息发送失败', { session_id: maskId(sessionId), err: sendErr });
+      }
+      if (config.reply.transferOnError) {
+        await transfer(sessionId, 'process_error').catch((e) =>
+          logger.error('失败后转人工未成功', { session_id: maskId(sessionId), err: e })
+        );
+      }
+    });
+}
+
+// ---------------------------------------------------------------- 对外 HTTP
+
+function getStats() {
+  return {
+    agent_mode: config.agent.mode,
+    agent_name: agent.name,
+    bot_id: config.im.botId,
+    uptime_s: Math.round((Date.now() - startedAt) / 1000),
+    queue: queue.status,
+    sessions: sessionStore.size,
+    counters: { ...stats },
+    im: im.getStatus()
+  };
+}
+
+const httpServer = createPluginServer({
+  config,
+  imClient: im,
+  getStats,
+  onSent: () => {
+    stats.replied += 1;
+  },
+  onTransferred: () => {
+    stats.transferred += 1;
+  }
+});
+
+httpServer.listen(config.http.port, config.http.host, () => {
+  logger.info('插件 HTTP 已启动', {
+    host: config.http.host,
+    port: config.http.port,
+    tool_auth: config.http.toolToken ? 'bearer' : 'loopback-only'
+  });
+  if (!config.http.toolToken && config.http.host !== '127.0.0.1') {
+    logger.warn('未配置 TOOL_TOKEN 且监听地址不是 127.0.0.1，工具接口存在被外部调用的风险');
+  }
+});
+
+logger.info('豆包办公插件启动', {
+  im: config.im.baseUrl,
+  bot_id: maskId(config.im.botId),
+  agent_mode: config.agent.mode,
+  history_limit: config.reply.historyLimit,
+  max_concurrency: config.reply.maxConcurrency
+});
+
+im.start().catch((err) => {
+  logger.error('IM 客户端主循环异常退出', { err });
+  process.exitCode = 1;
+});
+
+// ---------------------------------------------------------------- 退出与异常
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info('收到退出信号，正在关闭插件', { signal });
+  httpServer.close(() => logger.info('插件 HTTP 已关闭'));
+  await im.stop();
+  setTimeout(() => process.exit(0), 300).unref();
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  logger.error('未处理的 Promise 拒绝', { err: reason instanceof Error ? reason : String(reason) });
+});
+process.on('uncaughtException', (err) => {
+  logger.error('未捕获异常', { err });
+});

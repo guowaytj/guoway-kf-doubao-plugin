@@ -1,0 +1,73 @@
+{
+  "id": "guoway-bot-bridge",
+  "name": "豆包办公 · 果唯云客服桥接插件",
+  "version": "1.0.0",
+  "description": "把果唯云客服的访客消息转交给豆包办公智能体/豆包大模型处理，并把结果回复给访客；支持关键词转人工与主动发消息工具。",
+  "runtime": {
+    "type": "node",
+    "version": ">=18.17",
+    "entry": "src/index.js",
+    "start": "npm start"
+  },
+  "capabilities": [
+    {
+      "id": "im.message.receive",
+      "name": "接收访客消息",
+      "description": "通过 WebSocket 订阅 bot_message_receive 事件，实时接收机器人阶段的访客消息"
+    },
+    {
+      "id": "im.message.reply",
+      "name": "回复访客",
+      "description": "调用 POST /api/v1/bot/messages 将 Agent 处理结果回复给访客，client_msg_id 保证幂等"
+    },
+    {
+      "id": "im.transfer_to_human",
+      "name": "转人工",
+      "description": "命中关键词或 Agent 判断需要人工介入时调用转人工接口"
+    },
+    {
+      "id": "im.history.read",
+      "name": "读取会话历史",
+      "description": "调用 GET /api/v1/bot/sessions/{id}/messages 为 Agent 补充多轮上下文"
+    }
+  ],
+  "events": {
+    "inbound": ["bot_message_receive"],
+    "outbound": ["bot_message_reply", "transfer_to_human"]
+  },
+  "tools": [
+    {
+      "name": "send_message",
+      "description": "给指定会话的访客发送一条消息",
+      "method": "POST",
+      "path": "/tools/send_message"
+    },
+    {
+      "name": "transfer_to_human",
+      "description": "把会话转接给人工客服",
+      "method": "POST",
+      "path": "/tools/transfer_to_human"
+    },
+    {
+      "name": "get_messages",
+      "description": "拉取会话最近消息，用于补充上下文",
+      "method": "GET",
+      "path": "/tools/sessions/{id}/messages"
+    }
+  ],
+  "config": [
+    { "key": "IM_BASE_URL", "required": true, "description": "客服系统地址，例如 https://kefu.example.com" },
+    { "key": "BOT_ID", "required": true, "description": "管理后台 Bot 页面创建后获得" },
+    { "key": "BOT_SECRET", "required": true, "description": "Bot 密钥，仅创建/重置时展示一次" },
+    { "key": "AGENT_MODE", "required": false, "description": "echo / webhook / ark，默认 echo" },
+    { "key": "WEBHOOK_URL", "required": false, "description": "AGENT_MODE=webhook 时豆包智能体的回调地址" },
+    { "key": "ARK_API_KEY", "required": false, "description": "AGENT_MODE=ark 时火山方舟 API Key" },
+    { "key": "ARK_MODEL", "required": false, "description": "AGENT_MODE=ark 时推理接入点/模型 ID" },
+    { "key": "TOOL_TOKEN", "required": false, "description": "工具接口鉴权令牌，为空时仅允许本机访问" }
+  ],
+  "endpoints": {
+    "health": "GET /healthz",
+    "webhook_inbound": "POST /tools/send_message",
+    "openapi": "openapi.json"
+  }
+}

@@ -1,0 +1,145 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "豆包办公 · 果唯云客服桥接插件工具",
+    "version": "1.0.0",
+    "description": "供豆包办公智能体/自定义插件调用的工具接口。所有接口使用 Bearer TOOL_TOKEN 鉴权。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18090",
+      "description": "插件默认监听地址（生产环境请改为实际域名并配置 TOOL_TOKEN）"
+    }
+  ],
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/tools/send_message": {
+      "post": {
+        "operationId": "send_message",
+        "summary": "给访客发送消息",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["session_id", "content"],
+                "properties": {
+                  "session_id": { "type": "string", "description": "会话 ID（来自 bot_message_receive 事件）" },
+                  "content": { "type": "string", "description": "消息内容（纯文本，最多 4000 字）" },
+                  "msg_type": { "type": "integer", "enum": [1, 6], "default": 1, "description": "1 文本 / 6 Markdown" },
+                  "client_msg_id": { "type": "string", "description": "可选幂等键；相同值重复提交不会重复发消息" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "发送成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 0 },
+                    "message": { "type": "string", "example": "success" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "msg_id": { "type": "string" },
+                        "session_id": { "type": "string" },
+                        "send_time": { "type": "integer" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "description": "TOOL_TOKEN 校验失败" },
+          "409": { "description": "会话已转人工/已关闭，Bot 不能继续回复" }
+        }
+      }
+    },
+    "/tools/transfer_to_human": {
+      "post": {
+        "operationId": "transfer_to_human",
+        "summary": "把会话转接给人工客服",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["session_id"],
+                "properties": {
+                  "session_id": { "type": "string", "description": "会话 ID" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "已转人工（无坐席在线时会自动排队并提示访客）" },
+          "409": { "description": "会话已关闭，无法转人工" }
+        }
+      }
+    },
+    "/tools/sessions/{id}/messages": {
+      "get": {
+        "operationId": "get_messages",
+        "summary": "拉取会话最近消息",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "会话 ID" },
+          { "name": "page", "in": "query", "schema": { "type": "integer", "default": 1 } },
+          { "name": "page_size", "in": "query", "schema": { "type": "integer", "default": 20, "maximum": 100 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "消息列表（content 已解密）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "integer", "example": 0 },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "total": { "type": "integer" },
+                        "list": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "msg_id": { "type": "string" },
+                              "session_id": { "type": "string" },
+                              "send_type": { "type": "integer", "description": "0 系统 1 访客 2 坐席 3 机器人" },
+                              "msg_type": { "type": "integer" },
+                              "content": { "type": "string" },
+                              "send_time": { "type": "integer" }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "插件 TOOL_TOKEN，对应 Authorization: Bearer <TOOL_TOKEN>"
+      }
+    }
+  }
+}
