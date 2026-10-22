@@ -55,7 +55,7 @@ npm install
 编辑 `.env`：
 
 ```ini
-IM_BASE_URL=http://127.0.0.1:8080
+IM_BASE_URL=https://kf.guoway.net
 BOT_ID=你的 Bot ID
 BOT_SECRET=你的 Bot 密钥
 AGENT_MODE=echo
@@ -253,7 +253,7 @@ MCP 协议版本兼容 `2024-11-05` / `2025-03-26` / `2025-06-18`；仅支持 PO
 
 | 变量 | 说明 | 默认 |
 | --- | --- | --- |
-| `IM_BASE_URL` | 客服系统地址 | `http://127.0.0.1:8080` |
+| `IM_BASE_URL` | 客服系统地址 | `https://kf.guoway.net` |
 | `BOT_ID` / `BOT_SECRET` | Bot 凭证 | 必填 |
 | `AGENT_MODE` | `echo` / `webhook` / `ark` | `echo` |
 | `AGENT_TIMEOUT_MS` | 单条消息处理超时 | `25000` |

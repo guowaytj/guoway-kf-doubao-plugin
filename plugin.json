@@ -61,7 +61,7 @@
     }
   ],
   "config": [
-    { "key": "IM_BASE_URL", "required": true, "description": "客服系统地址，例如 https://kefu.example.com" },
+    { "key": "IM_BASE_URL", "required": true, "description": "客服系统地址，默认 https://kf.guoway.net" },
     { "key": "BOT_ID", "required": true, "description": "管理后台 Bot 页面创建后获得" },
     { "key": "BOT_SECRET", "required": true, "description": "Bot 密钥，仅创建/重置时展示一次" },
     { "key": "AGENT_MODE", "required": false, "description": "echo / webhook / ark，默认 echo" },

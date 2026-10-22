@@ -59,7 +59,7 @@ function fail(msg) {
 }
 
 export function loadConfig() {
-  const baseUrl = str('IM_BASE_URL', 'http://127.0.0.1:8080').replace(/\/+$/, '');
+  const baseUrl = str('IM_BASE_URL', 'https://kf.guoway.net').replace(/\/+$/, '');
   const botId = str('BOT_ID');
   const botSecret = str('BOT_SECRET');
   const agentMode = str('AGENT_MODE', 'echo').toLowerCase();

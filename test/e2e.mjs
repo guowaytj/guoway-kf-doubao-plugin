@@ -8,7 +8,7 @@
  *
  * 用法：
  *   ADMIN_ACCOUNT=admin ADMIN_PASSWORD=你的密码 npm run test:e2e
- *   IM_BASE_URL=http://127.0.0.1:8080 ADMIN_ACCOUNT=... ADMIN_PASSWORD=... npm run test:e2e
+ *   IM_BASE_URL=http://127.0.0.1:18080 ADMIN_ACCOUNT=... ADMIN_PASSWORD=... npm run test:e2e
  *
  * 注意：ADMIN_ACCOUNT / ADMIN_PASSWORD 必须显式传入，请使用测试环境账号，不要指向生产。
  *
