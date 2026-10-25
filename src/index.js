@@ -71,17 +71,18 @@ function isDuplicate(msgId) {
 
 // ---------------------------------------------------------------- 知识库状态
 
-// 会话 -> { serverMatched, expireAt }：入站时记录，出站时消费一次。
+// 会话 -> { serverMatched, unavailable, expireAt }：入站时记录，出站时消费一次。
 // 主动消息（cron/工具）没有入站记录，不按知识库标注。
 const KNOWLEDGE_STATE_TTL_MS = 10 * 60 * 1000;
 const KNOWLEDGE_STATE_MAX = 1000;
 const knowledgeState = new Map();
 
-function recordKnowledgeState(sessionId, serverMatched) {
+function recordKnowledgeState(sessionId, serverMatched, unavailable) {
   const key = String(sessionId ?? '');
   if (!key) return;
   knowledgeState.set(key, {
     serverMatched: serverMatched === true,
+    unavailable: unavailable === true,
     expireAt: Date.now() + KNOWLEDGE_STATE_TTL_MS
   });
   if (knowledgeState.size <= KNOWLEDGE_STATE_MAX) return;
@@ -117,13 +118,14 @@ async function transfer(sessionId, reason) {
   logger.info('已转人工', { session_id: maskId(sessionId), reason });
 }
 
-async function loadHistory(sessionId) {
+async function loadHistory(sessionId, currentMsgId) {
   if (config.reply.historyLimit <= 0) return [];
   if (sessionStore.has(sessionId)) return sessionStore.get(sessionId);
   try {
     const limit = config.reply.historyLimit;
     // 只取最近的 limit 条；旧服务端忽略 latest 时自动改取最后一页
-    const list = await loadRecentMessages(im, sessionId, limit);
+    // 服务端在本条消息落库后才通知，所以要把当前 msg_id 排除掉，避免模型看到同一个问题两次
+    const list = await loadRecentMessages(im, sessionId, limit, { excludeMsgId: currentMsgId });
     const turns = list
       .map((m) => {
         const sendType = Number(m.send_type);
@@ -223,7 +225,7 @@ function handleIncoming(data) {
         }
       }
 
-      const history = await loadHistory(sessionId);
+      const history = await loadHistory(sessionId, msgId);
       // 企业资料用于自我介绍（企业名等）：按 token 绑定租户查询并缓存，
       // 失败时传 null，Agent 回退成中性身份，绝不使用平台名。
       const tenant = config.agent.guardAgentNotice ? await im.ensureTenant().catch(() => null) : null;
@@ -231,11 +233,23 @@ function handleIncoming(data) {
       // 命中情况记录到会话，出站时按 Agent 声明的来源定稿。
       // echo 只是链路自检，不参与知识库标注。
       const knowledgeEnabled = config.agent.mode !== 'echo';
-      const knowledge = knowledgeEnabled
-        ? await im.searchKnowledge(text).catch(() => null)
-        : null;
+      let knowledge = null;
       if (knowledgeEnabled) {
-        recordKnowledgeState(sessionId, knowledge?.matched === true);
+        try {
+          knowledge = await im.searchKnowledge(text);
+        } catch (err) {
+          // 检索失败 ≠ 未命中：标记为不可用，出站只说「AI 生成」
+          knowledge = { matched: false, unavailable: true };
+          logger.warn('知识库检索失败，按不可用处理', {
+            session_id: maskId(sessionId),
+            error: err?.message
+          });
+        }
+        recordKnowledgeState(
+          sessionId,
+          knowledge?.matched === true,
+          knowledge?.unavailable === true
+        );
       }
       let result;
       try {
@@ -292,16 +306,18 @@ function handleIncoming(data) {
       }
 
       // 出站定稿：剥除来源标记，并按「本地 > 服务端 > 通用」的声明决定是否加说明。
-      // 兜底文案/安全话术不是模型回答，不做标注。
+      // 兜底文案/安全话术不是模型回答，不做标注，也不消费入站状态：
+      // 否则同会话后续真正回复就拿不到知识库命中信息了。
       const parsedReply = extractReplySource(reply);
-      const knowledgeEntry = consumeKnowledgeState(sessionId);
       const canned = !answeredByAgent || sanitizeReplaced || reply === config.reply.fallback;
+      const knowledgeEntry = canned ? null : consumeKnowledgeState(sessionId);
       const outbound = canned
         ? reply
         : knowledgeEntry
           ? finalizeReply(parsedReply.text, {
               serverMatched: knowledgeEntry.serverMatched,
               requireSource: config.reply.knowledgeRequireSource,
+              unavailable: knowledgeEntry.unavailable === true,
               source: parsedReply.source
             })
           : parsedReply.text;

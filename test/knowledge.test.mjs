@@ -89,8 +89,15 @@ test('knowledge：接口不可用后熔断 5 分钟，不再逐条重试', async
       const client = buildClient();
       client.token = 'tk';
 
-      assert.equal(await client.searchKnowledge('怎么退款'), null);
-      assert.equal(await client.searchKnowledge('怎么退款'), null);
+      // 接口坏了不是“未命中”：必须带 unavailable，出站才不会谎称“知识库未收录”
+      assert.deepEqual(await client.searchKnowledge('怎么退款'), {
+        matched: false,
+        unavailable: true
+      });
+      assert.deepEqual(await client.searchKnowledge('怎么退款'), {
+        matched: false,
+        unavailable: true
+      });
       assert.equal(calls, 1);
       assert.ok(client.knowledgeDisabledUntil > Date.now());
     }
@@ -106,7 +113,10 @@ test('knowledge：空问题不发请求', async () => {
     },
     async () => {
       const client = buildClient();
-      assert.equal(await client.searchKnowledge('   '), null);
+      assert.deepEqual(await client.searchKnowledge('   '), {
+        matched: false,
+        unavailable: true
+      });
       assert.equal(calls, 0);
     }
   );

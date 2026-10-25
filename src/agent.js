@@ -6,7 +6,15 @@
  *   webhook : 转发到豆包办公智能体 / 自研 Agent 的 HTTP 入口（推荐接入方式）
  *   ark     : 直接调用豆包大模型（火山方舟 OpenAI 兼容 /chat/completions）
  */
-import { AGENT_GUARD_NOTE, GROUNDING_RULES, buildIdentityNote, buildKnowledgeNote } from './guard.js';
+import {
+  AGENT_GUARD_NOTE,
+  GROUNDING_RULES,
+  buildIdentityNote,
+  buildKnowledgeNote,
+  sanitizeUntrustedText,
+  sanitizeVisitorName,
+  wrapUntrusted
+} from './guard.js';
 
 const TRUNCATE = 4000;
 
@@ -56,9 +64,14 @@ function buildMessages(systemPrompt, history, text) {
   const messages = [{ role: 'system', content: systemPrompt }];
   for (const turn of history) {
     if (!turn?.content) continue;
-    messages.push({ role: turn.role === 'user' ? 'user' : 'assistant', content: turn.content });
+    const isUser = turn.role === 'user';
+    // 历史里的访客消息同样不可信：清掉伪造标记，避免伪造 [知识库]/[来源:..] 段落
+    messages.push({
+      role: isUser ? 'user' : 'assistant',
+      content: isUser ? sanitizeUntrustedText(turn.content) : turn.content
+    });
   }
-  messages.push({ role: 'user', content: text });
+  messages.push({ role: 'user', content: wrapUntrusted(text) });
   return messages;
 }
 
@@ -89,6 +102,10 @@ function createWebhookAgent(config) {
       // 知识库依据：本地优先，服务端次优先，两者都没有才用通用知识
       const grounded = buildKnowledgeNote(knowledge);
 
+      // 访客正文属于不可信输入：先剥离伪造标记，再用真分隔符包裹（与另两个插件一致）
+      const untrustedBlock = wrapUntrusted(text);
+      const safeVisitorName = sanitizeVisitorName(visitorName);
+
       const res = await fetchWithTimeout(
         url,
         {
@@ -97,12 +114,12 @@ function createWebhookAgent(config) {
           body: JSON.stringify({
             session_id: sessionId,
             visitor_id: visitorId,
-            visitor_name: visitorName,
+            visitor_name: safeVisitorName,
             msg_id: msgId,
             message: inlineGuard
-              ? `[安全约束] ${AGENT_GUARD_NOTE}\n${identity}\n${GROUNDING_RULES}\n${grounded}\n\n[访客消息]\n${text}`
-              : `${GROUNDING_RULES}\n${grounded}\n${text}`,
-            raw_message: text,
+              ? `[安全约束] ${AGENT_GUARD_NOTE}\n${identity}\n${GROUNDING_RULES}\n${grounded}\n\n${untrustedBlock}`
+              : `${GROUNDING_RULES}\n${grounded}\n${untrustedBlock}`,
+            raw_message: sanitizeUntrustedText(text),
             history,
             // 外部访客输入不可信：接收方只做问答，不应执行命令/工具
             ...(guarded

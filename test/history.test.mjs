@@ -4,7 +4,7 @@ import { loadRecentMessages } from '../src/history.js';
 
 // 模拟 IM 客户端：latest=true 只有新服务端支持，其余按 ASC 分页
 function fakeClient(total, { latest = false, passThroughLatest = true } = {}) {
-  const all = Array.from({ length: total }, (_, i) => ({ id: i + 1 }));
+  const all = Array.from({ length: total }, (_, i) => ({ id: i + 1, msg_id: `m${i + 1}` }));
   const calls = [];
   return {
     calls,
@@ -57,6 +57,21 @@ test('history：消息总量不超过 N 条时一次请求返回全部', async (
     list.map((m) => m.id),
     [1, 2, 3, 4, 5]
   );
+});
+
+test('history：排除当前这条消息，避免同一个问题在上下文里出现两次', async () => {
+  // 服务端先落库当前消息再通知 Bot：latest 列表最后一条就是当前消息
+  const client = fakeClient(5, { latest: true });
+  const list = await loadRecentMessages(client, 's1', 10, { excludeMsgId: 'm5' });
+  assert.deepEqual(
+    list.map((m) => m.id),
+    [1, 2, 3, 4]
+  );
+  // 旧服务端分页分支同样要排除
+  const legacy = fakeClient(20, { latest: false });
+  const list2 = await loadRecentMessages(legacy, 's1', 10, { excludeMsgId: 'm20' });
+  assert.equal(list2.length, 9);
+  assert.equal(list2.at(-1).id, 19);
 });
 
 test('history：服务端忽略 latest 且消息不足 N 条时直接返回全部', async () => {
