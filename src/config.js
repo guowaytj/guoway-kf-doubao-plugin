@@ -139,6 +139,11 @@ export function loadConfig() {
       knowledgeRequireSource: bool('KNOWLEDGE_REQUIRE_SOURCE', true),
       transferOnError: bool('TRANSFER_ON_ERROR', false),
       transferOnUnsupported: bool('TRANSFER_ON_UNSUPPORTED', true),
+      // 纯问候由插件直接秒回，不调用 Agent：Agent 慢时「你好」最容易被 45s 窗口判超时
+      greetingFastReply: bool('GREETING_FAST_REPLY', true),
+      // 纯问候不检索知识库：必然未命中，白等最长 3s 会吃掉回复窗口
+      // （仅在关闭 greetingFastReply、问候仍交给 Agent 时生效）
+      skipKnowledgeForGreeting: bool('SKIP_KNOWLEDGE_FOR_GREETING', true),
       // 最近 N 条对话进入模型上下文（30 条约 15 轮）；0 表示不带历史
       historyLimit: Math.max(0, Math.min(int('HISTORY_LIMIT', 20), 30)),
       // 历史总字符预算，超出后从最早的消息开始丢弃，避免超长消息撑大提示词

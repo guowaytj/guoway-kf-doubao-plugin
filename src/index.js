@@ -21,10 +21,12 @@ import { KeyedQueue } from './queue.js';
 import { createPluginServer } from './http-server.js';
 import {
   DEFAULT_OUTPUT_BLOCK_REPLY,
+  buildGreetingReply,
   extractReplySource,
   finalizeReply,
   inspectAgentReply,
-  inspectVisitorText
+  inspectVisitorText,
+  isGreetingText
 } from './guard.js';
 
 const config = loadConfig();
@@ -39,7 +41,8 @@ const stats = {
   transferred: 0,
   duplicates: 0,
   blocked: 0,
-  filtered: 0
+  filtered: 0,
+  greeting: 0
 };
 
 const sessionStore = new SessionStore({
@@ -225,6 +228,26 @@ function handleIncoming(data) {
         }
       }
 
+      // 纯问候：直接回确定性接待语，不进入模型。
+      // 问候走 Agent 时，排队、历史、检索与模型耗时叠加，最容易碰 45s 窗口下限；
+      // 秒回同时不占知识库检索与模型配额。
+      const greeting = isGreetingText(text);
+      if (greeting && config.reply.greetingFastReply) {
+        const greetTenant = await im.ensureTenant().catch(() => null);
+        await im.sendMessage({
+          sessionId,
+          content: buildGreetingReply(greetTenant),
+          clientMsgId: msgId
+        });
+        stats.greeting += 1;
+        stats.replied += 1;
+        logger.info('纯问候直接秒回，未调用 Agent', {
+          session_id: maskId(sessionId),
+          msg_id: msgId
+        });
+        return;
+      }
+
       const history = await loadHistory(sessionId, msgId);
       // 企业资料用于自我介绍（企业名等）：按 token 绑定租户查询并缓存，
       // 失败时传 null，Agent 回退成中性身份，绝不使用平台名。
@@ -233,8 +256,12 @@ function handleIncoming(data) {
       // 命中情况记录到会话，出站时按 Agent 声明的来源定稿。
       // echo 只是链路自检，不参与知识库标注。
       const knowledgeEnabled = config.agent.mode !== 'echo';
-      let knowledge = null;
-      if (knowledgeEnabled) {
+      // 纯问候必然未命中，跳过检索可省掉最长 3s 的串行等待；
+      // 此时也不记录知识库状态，出站不会给「你好」追加「知识库未收录」。
+      // （仅关闭 greetingFastReply、问候仍交给 Agent 时才会走到这里）
+      const greetingOnly = greeting && config.reply.skipKnowledgeForGreeting;
+      let knowledge = greetingOnly ? { matched: false, skipped: true } : null;
+      if (knowledgeEnabled && !greetingOnly) {
         try {
           knowledge = await im.searchKnowledge(text);
         } catch (err) {

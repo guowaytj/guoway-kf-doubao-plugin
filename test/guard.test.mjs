@@ -5,15 +5,18 @@ import {
   AGENT_GUARD_NOTE,
   AI_ONLY_NOTICE,
   DEFAULT_COMMAND_BLOCK_REPLY,
+  DEFAULT_GREETING_REPLY,
   GROUNDING_RULES,
   KNOWLEDGE_MISS_NOTICE,
   appendKnowledgeDisclaimer,
+  buildGreetingReply,
   buildIdentityNote,
   buildKnowledgeNote,
   extractReplySource,
   finalizeReply,
   inspectAgentReply,
   inspectVisitorText,
+  isGreetingText,
   sanitizeVisitorName,
   wrapUntrusted
 } from '../src/guard.js';
@@ -242,6 +245,8 @@ test('config：护栏默认开启，可用环境变量关闭', async () => {
   assert.equal(cfg.reply.blockCommandInput, true);
   assert.equal(cfg.reply.sanitizeAgentOutput, true);
   assert.equal(cfg.reply.knowledgeRequireSource, true);
+  assert.equal(cfg.reply.greetingFastReply, true);
+  assert.equal(cfg.reply.skipKnowledgeForGreeting, true);
   assert.equal(cfg.agent.guardAgentNotice, true);
   assert.equal(cfg.agent.webhookInlineGuard, true);
   assert.equal(cfg.reply.commandBlockReply, DEFAULT_COMMAND_BLOCK_REPLY);
@@ -250,10 +255,41 @@ test('config：护栏默认开启，可用环境变量关闭', async () => {
   process.env.SANITIZE_AGENT_OUTPUT = '0';
   process.env.AGENT_GUARD_NOTICE = 'off';
   process.env.KNOWLEDGE_REQUIRE_SOURCE = 'false';
+  process.env.GREETING_FAST_REPLY = 'off';
+  process.env.SKIP_KNOWLEDGE_FOR_GREETING = '0';
 
   const off = loadConfig();
   assert.equal(off.reply.blockCommandInput, false);
   assert.equal(off.reply.sanitizeAgentOutput, false);
   assert.equal(off.reply.knowledgeRequireSource, false);
+  assert.equal(off.reply.greetingFastReply, false);
+  assert.equal(off.reply.skipKnowledgeForGreeting, false);
   assert.equal(off.agent.guardAgentNotice, false);
+});
+
+test('guard：纯问候直接回确定性接待语，不经过模型', () => {
+  assert.equal(
+    buildGreetingReply({ bot: { name: '小唯' }, tenant_name: '果唯云' }),
+    '您好，我是小唯，请问有什么可以帮您？'
+  );
+  assert.equal(
+    buildGreetingReply({ tenant_name: '果唯云' }),
+    '您好，这里是果唯云，请问有什么可以帮您？'
+  );
+  assert.equal(buildGreetingReply(null), DEFAULT_GREETING_REPLY);
+});
+
+test('guard：问候判据从严，带问题的消息不当问候', () => {
+  for (const text of ['你好', '您好呀', '在吗？', 'hello', 'Hi~', '早上好!', '你好，你好']) {
+    assert.equal(isGreetingText(text), true, `应判为问候：${text}`);
+  }
+  for (const text of ['你好，试用怎么收费', '你好我是张三', '有人吗？我要退款', '/model']) {
+    assert.equal(isGreetingText(text), false, `不应判为问候：${text}`);
+  }
+});
+
+test('guard：问候跳过检索时不谎报未命中', () => {
+  const note = buildKnowledgeNote({ matched: false, skipped: true });
+  assert.ok(note.includes('只是问候'));
+  assert.ok(!note.includes('未命中'));
 });

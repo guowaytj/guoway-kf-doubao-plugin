@@ -270,6 +270,8 @@ MCP 协议版本兼容 `2024-11-05` / `2025-03-26` / `2025-06-18`；仅支持 PO
 | `WEBHOOK_INLINE_GUARD` | webhook 模式把约束拼进 `message` 正文，原文放 `raw_message` | `true` |
 | `SANITIZE_AGENT_OUTPUT` | Agent 回复含终端输出/私钥等执行痕迹时替换为安全话术 | `true` |
 | `KNOWLEDGE_REQUIRE_SOURCE` | 严格模式：Agent 首行未声明 `[来源:本地\|服务端\|通用]` 时追加「AI 生成」说明（echo 模式不生效） | `true` |
+| `GREETING_FAST_REPLY` | 纯问候（「你好」「在吗」等）由插件直接回接待语，不调用 Agent | `true` |
+| `SKIP_KNOWLEDGE_FOR_GREETING` | 纯问候不检索知识库（必然未命中，白等最长 3s；仅在关闭上一项时生效） | `true` |
 | `HISTORY_LIMIT` | 带给 Agent 的最近历史条数（0 = 不带历史） | `20`（上限 30） |
 | `HISTORY_CHARS` | 历史总字符预算，超出后丢弃更早的消息 | `8000` |
 | `MAX_CONCURRENCY` | 全局并发 | `8` |
