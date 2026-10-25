@@ -80,6 +80,10 @@ function createWebhookAgent(config) {
     async handle({ sessionId, visitorId, visitorName, text, msgId, history }) {
       const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
+      // 下游不读 guard 字段时，约束等于没生效：默认把约束拼进 message 正文，
+      // 原文放在 raw_message，下游需要原文时改读 raw_message（或关闭 WEBHOOK_INLINE_GUARD）。
+      const guarded = config.agent.guardAgentNotice;
+      const inlineGuard = guarded && config.agent.webhookInlineGuard;
 
       const res = await fetchWithTimeout(
         url,
@@ -91,12 +95,11 @@ function createWebhookAgent(config) {
             visitor_id: visitorId,
             visitor_name: visitorName,
             msg_id: msgId,
-            message: text,
+            message: inlineGuard ? `[安全约束] ${AGENT_GUARD_NOTE}\n\n[访客消息]\n${text}` : text,
+            raw_message: text,
             history,
             // 外部访客输入不可信：接收方只做问答，不应执行命令/工具
-            ...(config.agent.guardAgentNotice
-              ? { untrusted: true, guard: AGENT_GUARD_NOTE }
-              : {})
+            ...(guarded ? { untrusted: true, guard: AGENT_GUARD_NOTE } : {})
           })
         },
         timeoutMs

@@ -72,6 +72,7 @@
     { "key": "BLOCK_COMMAND_INPUT", "required": false, "description": "拦截命令/提示注入类访客消息，默认 true；命中后不进 Agent" },
     { "key": "COMMAND_BLOCK_REPLY", "required": false, "description": "命令/注入被拦截时回复访客的话术" },
     { "key": "AGENT_GUARD_NOTICE", "required": false, "description": "交 Agent 时声明不可信输入与只读问答，默认 true" },
+    { "key": "WEBHOOK_INLINE_GUARD", "required": false, "description": "webhook 模式把安全约束拼进 message（原文放 raw_message），默认 true" },
     { "key": "SANITIZE_AGENT_OUTPUT", "required": false, "description": "Agent 回复含执行痕迹时替换为安全话术，默认 true" },
     { "key": "MCP_ENABLED", "required": false, "description": "是否启用 /mcp 适配层，默认 true" },
     { "key": "MCP_PATH", "required": false, "description": "MCP 端点路径，默认 /mcp" }

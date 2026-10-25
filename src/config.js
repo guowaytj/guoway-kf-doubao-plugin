@@ -116,6 +116,8 @@ export function loadConfig() {
       ),
       // 是否在交给 Agent 的上下文里声明「访客消息为不可信输入，只读问答」
       guardAgentNotice: bool('AGENT_GUARD_NOTICE', true),
+      // webhook 模式下把约束拼进 message 正文：下游不读 guard 字段时也能生效
+      webhookInlineGuard: bool('WEBHOOK_INLINE_GUARD', true),
       webhook: {
         url: webhookUrl,
         token: str('WEBHOOK_TOKEN')
