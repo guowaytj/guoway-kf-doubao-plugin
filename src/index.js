@@ -18,6 +18,7 @@ import { createAgent } from './agent.js';
 import { SessionStore } from './session-store.js';
 import { KeyedQueue } from './queue.js';
 import { createPluginServer } from './http-server.js';
+import { DEFAULT_OUTPUT_BLOCK_REPLY, inspectAgentReply, inspectVisitorText } from './guard.js';
 
 const config = loadConfig();
 logger.setLevel(config.logLevel);
@@ -29,7 +30,9 @@ const stats = {
   replied: 0,
   failed: 0,
   transferred: 0,
-  duplicates: 0
+  duplicates: 0,
+  blocked: 0,
+  filtered: 0
 };
 
 const sessionStore = new SessionStore();
@@ -79,7 +82,14 @@ async function loadHistory(sessionId) {
       .map((m) => {
         const sendType = Number(m.send_type);
         if (!m.content) return null;
-        if (sendType === 1) return { role: 'user', content: String(m.content) };
+        if (sendType === 1) {
+          const content = String(m.content);
+          // 服务端历史中的命令/注入消息不进入 Agent 上下文（保留轮次结构，内容脱敏）
+          if (config.reply.blockCommandInput && inspectVisitorText(content).blocked) {
+            return { role: 'user', content: '[该条访客消息已被安全策略拦截]' };
+          }
+          return { role: 'user', content };
+        }
         if (sendType === 2 || sendType === 3) return { role: 'assistant', content: String(m.content) };
         return null;
       })
@@ -146,6 +156,27 @@ function handleIncoming(data) {
         return;
       }
 
+      // 访客只能提问：命令/注入类消息直接拒绝，不进入 Agent，也不写入对话历史
+      if (config.reply.blockCommandInput) {
+        const verdict = inspectVisitorText(text);
+        if (verdict.blocked) {
+          stats.blocked += 1;
+          logger.warn('访客消息命中命令/注入拦截，不进入 Agent', {
+            session_id: maskId(sessionId),
+            msg_id: msgId,
+            rule: verdict.ruleId,
+            reason: verdict.reason
+          });
+          await im.sendMessage({
+            sessionId,
+            content: config.reply.commandBlockReply,
+            clientMsgId: msgId
+          });
+          stats.replied += 1;
+          return;
+        }
+      }
+
       const history = await loadHistory(sessionId);
       let result;
       try {
@@ -178,6 +209,20 @@ function handleIncoming(data) {
         reply = config.reply.fallback;
         stats.failed += 1;
         logger.warn('Agent 返回空回复，使用兜底文案', { session_id: maskId(sessionId), agent: agent.name });
+      }
+
+      // 输出侧兜底：Agent 回复里出现终端/私钥等执行痕迹时替换为安全话术
+      if (config.reply.sanitizeAgentOutput) {
+        const leak = inspectAgentReply(reply);
+        if (leak.blocked) {
+          stats.filtered += 1;
+          logger.warn('Agent 回复包含执行痕迹，已替换为安全话术', {
+            session_id: maskId(sessionId),
+            agent: agent.name,
+            rule: leak.ruleId
+          });
+          reply = DEFAULT_OUTPUT_BLOCK_REPLY;
+        }
       }
 
       await im.sendMessage({ sessionId, content: reply, clientMsgId: msgId });

@@ -69,6 +69,10 @@
     { "key": "ARK_API_KEY", "required": false, "description": "AGENT_MODE=ark 时火山方舟 API Key" },
     { "key": "ARK_MODEL", "required": false, "description": "AGENT_MODE=ark 时推理接入点/模型 ID" },
     { "key": "TOOL_TOKEN", "required": false, "description": "工具接口鉴权令牌，为空时仅允许本机访问" },
+    { "key": "BLOCK_COMMAND_INPUT", "required": false, "description": "拦截命令/提示注入类访客消息，默认 true；命中后不进 Agent" },
+    { "key": "COMMAND_BLOCK_REPLY", "required": false, "description": "命令/注入被拦截时回复访客的话术" },
+    { "key": "AGENT_GUARD_NOTICE", "required": false, "description": "交 Agent 时声明不可信输入与只读问答，默认 true" },
+    { "key": "SANITIZE_AGENT_OUTPUT", "required": false, "description": "Agent 回复含执行痕迹时替换为安全话术，默认 true" },
     { "key": "MCP_ENABLED", "required": false, "description": "是否启用 /mcp 适配层，默认 true" },
     { "key": "MCP_PATH", "required": false, "description": "MCP 端点路径，默认 /mcp" }
   ],

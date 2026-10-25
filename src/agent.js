@@ -6,6 +6,8 @@
  *   webhook : 转发到豆包办公智能体 / 自研 Agent 的 HTTP 入口（推荐接入方式）
  *   ark     : 直接调用豆包大模型（火山方舟 OpenAI 兼容 /chat/completions）
  */
+import { AGENT_GUARD_NOTE } from './guard.js';
+
 const TRUNCATE = 4000;
 
 function clip(text) {
@@ -90,7 +92,11 @@ function createWebhookAgent(config) {
             visitor_name: visitorName,
             msg_id: msgId,
             message: text,
-            history
+            history,
+            // 外部访客输入不可信：接收方只做问答，不应执行命令/工具
+            ...(config.agent.guardAgentNotice
+              ? { untrusted: true, guard: AGENT_GUARD_NOTE }
+              : {})
           })
         },
         timeoutMs
@@ -112,6 +118,9 @@ function createArkAgent(config) {
   return {
     name: 'ark',
     async handle({ text, history }) {
+      const systemPrompt = config.agent.guardAgentNotice
+        ? `${config.agent.systemPrompt}\n\n[安全约束] ${AGENT_GUARD_NOTE}`
+        : config.agent.systemPrompt;
       const res = await fetchWithTimeout(
         `${baseUrl}/chat/completions`,
         {
@@ -124,7 +133,7 @@ function createArkAgent(config) {
           body: JSON.stringify({
             model,
             temperature: 0.3,
-            messages: buildMessages(config.agent.systemPrompt, history, text)
+            messages: buildMessages(systemPrompt, history, text)
           })
         },
         timeoutMs

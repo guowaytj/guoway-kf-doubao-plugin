@@ -26,6 +26,7 @@ doubao-plugin/
 │   ├── config.js         环境变量 / .env 加载与校验
 │   ├── im-client.js      Bot 协议：token、WS 认证、重连、发送、转人工、历史
 │   ├── agent.js          Agent 适配器：echo / webhook / ark
+│   ├── guard.js          访客输入护栏：命令/注入拦截、只读约束、回复痕迹过滤
 │   ├── session-store.js  会话上下文（内存，带 TTL 与容量上限）
 │   ├── queue.js          会话级串行 + 全局并发控制
 │   ├── http-server.js    健康检查、REST 工具接口与 MCP 路由
@@ -34,7 +35,9 @@ doubao-plugin/
 │   ├── http-util.js      HTTP 工具与鉴权
 │   ├── logger.js         JSON 结构化日志
 │   └── uuid.js           UUID v7（WS 首帧要求）
-├── test/e2e.mjs          端到端回归（真实服务端 + 真实访客会话）
+├── test/
+│   ├── guard.test.mjs    护栏与配置单测
+│   └── e2e.mjs           端到端回归（真实服务端 + 真实访客会话）
 ├── plugin.json           插件清单（能力、配置、工具）
 ├── openapi.json          工具接口 OpenAPI（供智能体平台导入）
 └── .env.example          配置模板
@@ -260,6 +263,10 @@ MCP 协议版本兼容 `2024-11-05` / `2025-03-26` / `2025-06-18`；仅支持 PO
 | `AGENT_MODE` | `echo` / `webhook` / `ark` | `echo` |
 | `AGENT_TIMEOUT_MS` | 单条消息处理超时 | `25000` |
 | `AUTO_TRANSFER_KEYWORDS` | 命中即转人工的关键词 | `转人工,人工客服,找人工,人工` |
+| `BLOCK_COMMAND_INPUT` | 拦截命令/注入类访客消息，不进入 Agent | `true` |
+| `COMMAND_BLOCK_REPLY` | 命令/注入被拦截时回复访客的话术 | 内置文案 |
+| `AGENT_GUARD_NOTICE` | 交 Agent 时声明「不可信输入 + 只读问答」（ark 拼 system，webhook 带 `untrusted`） | `true` |
+| `SANITIZE_AGENT_OUTPUT` | Agent 回复含终端输出/私钥等执行痕迹时替换为安全话术 | `true` |
 | `HISTORY_LIMIT` | 带给 Agent 的历史条数 | `8` |
 | `MAX_CONCURRENCY` | 全局并发 | `8` |
 | `PLUGIN_HOST` / `PLUGIN_PORT` | 插件 HTTP 监听 | `127.0.0.1:18090` |
@@ -315,6 +322,22 @@ npm start | jq -c 'select(.level!="info")'
 - 日志不输出密钥与 token，`bot_id` / `session_id` 做了掩码
 - 生产环境请为工具接口配置强随机 `TOOL_TOKEN`，并通过反向代理启用 HTTPS
 - Bot 仅能操作本租户会话，转人工后服务端会拒绝 Bot 继续回复（409）
+
+### 访客输入安全
+
+访客消息属于不可信外部输入：**只允许用来回答咨询问题，不允许变成对宿主电脑/服务器的命令。** 插件侧有三道防线（默认全部开启）：
+
+1. **入站拦截**：命中命令结构（`rm -rf`、`sudo`、`curl | bash`、`$(...)`、注册表/账号操作）、敏感路径（`/etc/passwd`、`~/.ssh`、`System32`）、远程控制（“操作这台电脑”、反弹 shell）、凭据套取、提示注入（“忽略之前的指令”“system prompt”）时，直接回复安全话术，**消息不进入 Agent**；服务端历史里的同类消息也会脱敏为占位符，不会再被带进上下文。
+2. **只读约束**：`ark` 模式把安全约束拼进 `system`；`webhook` 模式在 payload 里带 `untrusted: true` 与 `guard` 说明，自研 Agent 应据此禁用工具调用。
+3. **回复兜底**：Agent 回复里出现 `ls -l` 列表、`uid=0(root)`、root shell 提示符、`BEGIN ... PRIVATE KEY`、环境变量转储等“命令确实跑过”的痕迹时，替换为安全话术。
+
+命中记录在日志 `访客消息命中命令/注入拦截` 与 `Agent 回复包含执行痕迹` 中，`/healthz` 的 `counters.blocked` / `counters.filtered` 可用于监控。
+
+注意边界：
+
+- 插件不能剥夺下游 Agent 的执行能力。**最终防线在 Agent 侧**：`webhook` 接自研 Agent 时不要给它挂 shell/文件写入工具，或只挂只读、本业务相关的工具；Agent 进程不要用高权限账号运行。
+- 「命令报错怎么办」「`npm install` 失败是什么原因」这类提问会正常交给 Agent 回答（提问豁免），只有要求“现在就执行/操作设备”的消息才拦截。
+- 需要完全关闭时设置 `BLOCK_COMMAND_INPUT=false`（不推荐）；`AGENT_GUARD_NOTICE` / `SANITIZE_AGENT_OUTPUT` 可单独关闭。
 
 ## 开源许可
 

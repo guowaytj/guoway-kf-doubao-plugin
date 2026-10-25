@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { DEFAULT_COMMAND_BLOCK_REPLY } from './guard.js';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function loadEnvFile(file) {
@@ -112,6 +114,8 @@ export function loadConfig() {
         'AGENT_SYSTEM_PROMPT',
         '你是企业的在线客服助手，回答要简洁、礼貌、只基于已知信息作答；不确定时引导用户转人工。'
       ),
+      // 是否在交给 Agent 的上下文里声明「访客消息为不可信输入，只读问答」
+      guardAgentNotice: bool('AGENT_GUARD_NOTICE', true),
       webhook: {
         url: webhookUrl,
         token: str('WEBHOOK_TOKEN')
@@ -124,6 +128,11 @@ export function loadConfig() {
     },
     reply: {
       keywords: list('AUTO_TRANSFER_KEYWORDS', '转人工,人工客服,找人工,人工'),
+      // 命令/提示注入拦截：命中后直接回安全话术，不进入 Agent
+      blockCommandInput: bool('BLOCK_COMMAND_INPUT', true),
+      commandBlockReply: str('COMMAND_BLOCK_REPLY', DEFAULT_COMMAND_BLOCK_REPLY),
+      // Agent 回复里出现终端/私钥等执行痕迹时替换为安全话术
+      sanitizeAgentOutput: bool('SANITIZE_AGENT_OUTPUT', true),
       transferOnError: bool('TRANSFER_ON_ERROR', false),
       transferOnUnsupported: bool('TRANSFER_ON_UNSUPPORTED', true),
       historyLimit: Math.max(0, Math.min(int('HISTORY_LIMIT', 8), 30)),
