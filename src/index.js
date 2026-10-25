@@ -16,9 +16,16 @@ import { logger, maskId } from './logger.js';
 import { ImClient } from './im-client.js';
 import { createAgent } from './agent.js';
 import { SessionStore } from './session-store.js';
+import { loadRecentMessages } from './history.js';
 import { KeyedQueue } from './queue.js';
 import { createPluginServer } from './http-server.js';
-import { DEFAULT_OUTPUT_BLOCK_REPLY, inspectAgentReply, inspectVisitorText } from './guard.js';
+import {
+  DEFAULT_OUTPUT_BLOCK_REPLY,
+  extractReplySource,
+  finalizeReply,
+  inspectAgentReply,
+  inspectVisitorText
+} from './guard.js';
 
 const config = loadConfig();
 logger.setLevel(config.logLevel);
@@ -35,7 +42,11 @@ const stats = {
   filtered: 0
 };
 
-const sessionStore = new SessionStore();
+const sessionStore = new SessionStore({
+  // 内存里保留的条数不能比 HISTORY_LIMIT 小，否则配置 30 也只生效 12 条
+  maxTurns: Math.max(12, config.reply.historyLimit),
+  maxChars: config.reply.historyChars
+});
 const queue = new KeyedQueue({ concurrency: config.reply.maxConcurrency });
 const agent = createAgent(config);
 
@@ -58,6 +69,39 @@ function isDuplicate(msgId) {
   return false;
 }
 
+// ---------------------------------------------------------------- 知识库状态
+
+// 会话 -> { serverMatched, expireAt }：入站时记录，出站时消费一次。
+// 主动消息（cron/工具）没有入站记录，不按知识库标注。
+const KNOWLEDGE_STATE_TTL_MS = 10 * 60 * 1000;
+const KNOWLEDGE_STATE_MAX = 1000;
+const knowledgeState = new Map();
+
+function recordKnowledgeState(sessionId, serverMatched) {
+  const key = String(sessionId ?? '');
+  if (!key) return;
+  knowledgeState.set(key, {
+    serverMatched: serverMatched === true,
+    expireAt: Date.now() + KNOWLEDGE_STATE_TTL_MS
+  });
+  if (knowledgeState.size <= KNOWLEDGE_STATE_MAX) return;
+  const now = Date.now();
+  for (const [id, entry] of knowledgeState) {
+    if (entry.expireAt <= now) knowledgeState.delete(id);
+  }
+  while (knowledgeState.size > KNOWLEDGE_STATE_MAX) {
+    knowledgeState.delete(knowledgeState.keys().next().value);
+  }
+}
+
+function consumeKnowledgeState(sessionId) {
+  const key = String(sessionId ?? '');
+  const entry = knowledgeState.get(key);
+  if (!entry) return null;
+  knowledgeState.delete(key);
+  return entry.expireAt > Date.now() ? entry : null;
+}
+
 // ---------------------------------------------------------------- 消息处理
 
 const im = new ImClient(config, { onMessage: handleIncoming });
@@ -77,7 +121,9 @@ async function loadHistory(sessionId) {
   if (config.reply.historyLimit <= 0) return [];
   if (sessionStore.has(sessionId)) return sessionStore.get(sessionId);
   try {
-    const list = await im.getMessages(sessionId, { page: 1, pageSize: config.reply.historyLimit });
+    const limit = config.reply.historyLimit;
+    // 只取最近的 limit 条；旧服务端忽略 latest 时自动改取最后一页
+    const list = await loadRecentMessages(im, sessionId, limit);
     const turns = list
       .map((m) => {
         const sendType = Number(m.send_type);
@@ -178,6 +224,19 @@ function handleIncoming(data) {
       }
 
       const history = await loadHistory(sessionId);
+      // 企业资料用于自我介绍（企业名等）：按 token 绑定租户查询并缓存，
+      // 失败时传 null，Agent 回退成中性身份，绝不使用平台名。
+      const tenant = config.agent.guardAgentNotice ? await im.ensureTenant().catch(() => null) : null;
+      // 知识库检索：服务端知识库是次优先来源（本地知识库优先）；
+      // 命中情况记录到会话，出站时按 Agent 声明的来源定稿。
+      // echo 只是链路自检，不参与知识库标注。
+      const knowledgeEnabled = config.agent.mode !== 'echo';
+      const knowledge = knowledgeEnabled
+        ? await im.searchKnowledge(text).catch(() => null)
+        : null;
+      if (knowledgeEnabled) {
+        recordKnowledgeState(sessionId, knowledge?.matched === true);
+      }
       let result;
       try {
         result = await agent.handle({
@@ -186,7 +245,9 @@ function handleIncoming(data) {
           visitorName,
           text,
           msgId,
-          history
+          history,
+          tenant,
+          knowledge
         });
       } catch (err) {
         stats.failed += 1;
@@ -205,13 +266,17 @@ function handleIncoming(data) {
       }
 
       let reply = String(result?.reply || '').trim();
+      // 兜底文案不是模型生成的，不该被标记成「AI 生成」
+      let answeredByAgent = true;
       if (!reply) {
         reply = config.reply.fallback;
+        answeredByAgent = false;
         stats.failed += 1;
         logger.warn('Agent 返回空回复，使用兜底文案', { session_id: maskId(sessionId), agent: agent.name });
       }
 
       // 输出侧兜底：Agent 回复里出现终端/私钥等执行痕迹时替换为安全话术
+      let sanitizeReplaced = false;
       if (config.reply.sanitizeAgentOutput) {
         const leak = inspectAgentReply(reply);
         if (leak.blocked) {
@@ -222,18 +287,39 @@ function handleIncoming(data) {
             rule: leak.ruleId
           });
           reply = DEFAULT_OUTPUT_BLOCK_REPLY;
+          sanitizeReplaced = true;
         }
       }
 
-      await im.sendMessage({ sessionId, content: reply, clientMsgId: msgId });
-      sessionStore.append(sessionId, 'user', text);
-      sessionStore.append(sessionId, 'assistant', reply);
+      // 出站定稿：剥除来源标记，并按「本地 > 服务端 > 通用」的声明决定是否加说明。
+      // 兜底文案/安全话术不是模型回答，不做标注。
+      const parsedReply = extractReplySource(reply);
+      const knowledgeEntry = consumeKnowledgeState(sessionId);
+      const canned = !answeredByAgent || sanitizeReplaced || reply === config.reply.fallback;
+      const outbound = canned
+        ? reply
+        : knowledgeEntry
+          ? finalizeReply(parsedReply.text, {
+              serverMatched: knowledgeEntry.serverMatched,
+              requireSource: config.reply.knowledgeRequireSource,
+              source: parsedReply.source
+            })
+          : parsedReply.text;
+
+      await im.sendMessage({ sessionId, content: outbound, clientMsgId: msgId });
+      if (config.reply.historyLimit > 0) {
+        sessionStore.append(sessionId, 'user', text);
+        // 历史存未加标记的原文：标记只用于出站，避免模型后续模仿
+        sessionStore.append(sessionId, 'assistant', parsedReply.text);
+      }
       stats.replied += 1;
       logger.info('已回复访客', {
         session_id: maskId(sessionId),
         msg_id: msgId,
         agent: agent.name,
-        reply_len: reply.length
+        knowledge_matched: knowledge?.matched === true,
+        knowledge_source: parsedReply.source || 'undeclared',
+        reply_len: outbound.length
       });
     })
     .catch(async (err) => {
@@ -303,6 +389,9 @@ im.start().catch((err) => {
   logger.error('IM 客户端主循环异常退出', { err });
   process.exitCode = 1;
 });
+
+// 预热企业资料：首条消息的自我介绍需要，失败不阻塞启动
+im.ensureTenant().catch(() => {});
 
 // ---------------------------------------------------------------- 退出与异常
 

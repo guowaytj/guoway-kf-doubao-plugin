@@ -32,6 +32,10 @@ export class ImClient {
     this.onMessage = onMessage;
 
     this.token = '';
+    this.tenant = null;
+    this.tenantFetchedAt = 0;
+    // 知识库接口不可用后的熔断截止时间（毫秒时间戳）
+    this.knowledgeDisabledUntil = 0;
     this.ws = null;
     this.connected = false;
     this.stopping = false;
@@ -120,6 +124,50 @@ export class ImClient {
     if (!data || !data.token) throw new ApiError('token 接口未返回 token');
     this.token = data.token;
     logger.info('已获取 Bot token', { bot_id: maskId(this.cfg.im.botId) });
+  }
+
+  /**
+   * 获取 Bot 所属企业资料（企业名、机器人名、欢迎语、工作时间），供自我介绍使用。
+   * 按 TTL 缓存；失败时返回 null，调用方用中性称呼兜底，且不会每条消息都重试。
+   */
+  async ensureTenant({ ttlMs = 10 * 60 * 1000, timeoutMs = 5000 } = {}) {
+    // 失败时 tenant 为 null，但 tenantFetchedAt 已写入：同样在 TTL 内不再重试
+    if (this.tenantFetchedAt && Date.now() - this.tenantFetchedAt < ttlMs) return this.tenant;
+    try {
+      if (!this.token) await this.fetchToken();
+      const data = await this.request('/api/v1/bot/tenant', { timeoutMs });
+      this.tenant = data && typeof data === 'object' ? data : null;
+    } catch (err) {
+      // 服务端未升级或临时故障时不能阻塞访客消息
+      this.tenant = null;
+      logger.warn('获取企业信息失败，自我介绍使用中性称呼', { error: err?.message });
+    } finally {
+      this.tenantFetchedAt = Date.now();
+    }
+    return this.tenant;
+  }
+
+  /**
+   * 检索企业知识库（FAQ）。命中返回 {matched:true,faq}，未命中返回 {matched:false}；
+   * 接口不可用（旧服务端/网络故障）返回 null，调用方按未命中处理并加标记。
+   * 失败后 5 分钟内不再重试，避免每条消息都白等超时。
+   */
+  async searchKnowledge(text, { timeoutMs = 3000 } = {}) {
+    const question = String(text ?? '').trim();
+    if (!question) return null;
+    if (this.knowledgeDisabledUntil && Date.now() < this.knowledgeDisabledUntil) return null;
+    try {
+      if (!this.token) await this.fetchToken();
+      const data = await this.request(
+        `/api/v1/bot/knowledge/search?q=${encodeURIComponent(question.slice(0, 500))}`,
+        { timeoutMs }
+      );
+      return data && typeof data === 'object' ? data : null;
+    } catch (err) {
+      this.knowledgeDisabledUntil = Date.now() + 5 * 60 * 1000;
+      logger.warn('知识库检索不可用，5 分钟内按未命中处理', { error: err?.message });
+      return null;
+    }
   }
 
   async request(path, { method = 'GET', body, auth = true, timeoutMs = 15000 } = {}) {
@@ -211,12 +259,23 @@ export class ImClient {
     throw new ApiError('转人工失败：重试后仍未成功');
   }
 
-  async getMessages(sessionId, { page = 1, pageSize = 20 } = {}) {
+  async getMessagesPage(sessionId, { page = 1, pageSize = 20, latest = false } = {}) {
     const qs = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+    if (latest) qs.set('latest', 'true');
     const data = await this.request(
       `/api/v1/bot/sessions/${encodeURIComponent(sessionId)}/messages?${qs.toString()}`
     );
-    return Array.isArray(data.list) ? data.list : [];
+    return {
+      list: Array.isArray(data.list) ? data.list : [],
+      total: Number(data.total) || 0,
+      // 旧版服务端会忽略 latest，用它区分是否已经拿到“最近 N 条”
+      latest: data.latest === true
+    };
+  }
+
+  async getMessages(sessionId, opts = {}) {
+    const { list } = await this.getMessagesPage(sessionId, opts);
+    return list;
   }
 
   // ---------------------------------------------------------------- WebSocket

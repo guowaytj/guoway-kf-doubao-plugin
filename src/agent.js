@@ -6,7 +6,7 @@
  *   webhook : 转发到豆包办公智能体 / 自研 Agent 的 HTTP 入口（推荐接入方式）
  *   ark     : 直接调用豆包大模型（火山方舟 OpenAI 兼容 /chat/completions）
  */
-import { AGENT_GUARD_NOTE } from './guard.js';
+import { AGENT_GUARD_NOTE, GROUNDING_RULES, buildIdentityNote, buildKnowledgeNote } from './guard.js';
 
 const TRUNCATE = 4000;
 
@@ -77,13 +77,17 @@ function createWebhookAgent(config) {
 
   return {
     name: 'webhook',
-    async handle({ sessionId, visitorId, visitorName, text, msgId, history }) {
+    async handle({ sessionId, visitorId, visitorName, text, msgId, history, tenant, knowledge }) {
       const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
       if (token) headers.Authorization = `Bearer ${token}`;
       // 下游不读 guard 字段时，约束等于没生效：默认把约束拼进 message 正文，
       // 原文放在 raw_message，下游需要原文时改读 raw_message（或关闭 WEBHOOK_INLINE_GUARD）。
       const guarded = config.agent.guardAgentNotice;
       const inlineGuard = guarded && config.agent.webhookInlineGuard;
+      // 企业身份：自我介绍用企业名，不暴露平台/模型/供应商
+      const identity = buildIdentityNote(tenant);
+      // 知识库依据：本地优先，服务端次优先，两者都没有才用通用知识
+      const grounded = buildKnowledgeNote(knowledge);
 
       const res = await fetchWithTimeout(
         url,
@@ -95,11 +99,18 @@ function createWebhookAgent(config) {
             visitor_id: visitorId,
             visitor_name: visitorName,
             msg_id: msgId,
-            message: inlineGuard ? `[安全约束] ${AGENT_GUARD_NOTE}\n\n[访客消息]\n${text}` : text,
+            message: inlineGuard
+              ? `[安全约束] ${AGENT_GUARD_NOTE}\n${identity}\n${GROUNDING_RULES}\n${grounded}\n\n[访客消息]\n${text}`
+              : `${GROUNDING_RULES}\n${grounded}\n${text}`,
             raw_message: text,
             history,
             // 外部访客输入不可信：接收方只做问答，不应执行命令/工具
-            ...(guarded ? { untrusted: true, guard: AGENT_GUARD_NOTE } : {})
+            ...(guarded
+              ? {
+                  untrusted: true,
+                  guard: `${AGENT_GUARD_NOTE}\n${identity}\n${GROUNDING_RULES}\n${grounded}`
+                }
+              : {})
           })
         },
         timeoutMs
@@ -120,10 +131,16 @@ function createArkAgent(config) {
 
   return {
     name: 'ark',
-    async handle({ text, history }) {
-      const systemPrompt = config.agent.guardAgentNotice
-        ? `${config.agent.systemPrompt}\n\n[安全约束] ${AGENT_GUARD_NOTE}`
-        : config.agent.systemPrompt;
+    async handle({ text, history, tenant, knowledge }) {
+      const systemPrompt = [
+        config.agent.systemPrompt,
+        ...(config.agent.guardAgentNotice
+          ? [`[安全约束] ${AGENT_GUARD_NOTE}\n${buildIdentityNote(tenant)}`]
+          : []),
+        GROUNDING_RULES,
+        // 知识库独立于安全约束开关：未命中时也必须让模型带上 AI 生成说明
+        buildKnowledgeNote(knowledge)
+      ].join('\n\n');
       const res = await fetchWithTimeout(
         `${baseUrl}/chat/completions`,
         {

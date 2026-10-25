@@ -27,7 +27,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "LOG_LEVEL=debug node src/index.js",
-    "test": "node --test test/guard.test.mjs",
+    "test": "node --test test/guard.test.mjs test/session-store.test.mjs test/history.test.mjs test/knowledge.test.mjs",
     "test:e2e": "node test/e2e.mjs"
   },
   "dependencies": {

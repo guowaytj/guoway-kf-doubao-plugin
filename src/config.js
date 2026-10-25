@@ -135,9 +135,14 @@ export function loadConfig() {
       commandBlockReply: str('COMMAND_BLOCK_REPLY', DEFAULT_COMMAND_BLOCK_REPLY),
       // Agent 回复里出现终端/私钥等执行痕迹时替换为安全话术
       sanitizeAgentOutput: bool('SANITIZE_AGENT_OUTPUT', true),
+      // 严格模式：Agent 未声明 [来源:本地|服务端|通用] 时一律追加「AI 生成」说明
+      knowledgeRequireSource: bool('KNOWLEDGE_REQUIRE_SOURCE', true),
       transferOnError: bool('TRANSFER_ON_ERROR', false),
       transferOnUnsupported: bool('TRANSFER_ON_UNSUPPORTED', true),
-      historyLimit: Math.max(0, Math.min(int('HISTORY_LIMIT', 8), 30)),
+      // 最近 N 条对话进入模型上下文（30 条约 15 轮）；0 表示不带历史
+      historyLimit: Math.max(0, Math.min(int('HISTORY_LIMIT', 20), 30)),
+      // 历史总字符预算，超出后从最早的消息开始丢弃，避免超长消息撑大提示词
+      historyChars: Math.max(1000, Math.min(int('HISTORY_CHARS', 8000), 20000)),
       fallback: str(
         'FALLBACK_REPLY',
         '抱歉，智能助手暂时无法响应，已为您记录，请稍后再试或联系人工客服。'

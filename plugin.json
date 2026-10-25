@@ -74,6 +74,7 @@
     { "key": "AGENT_GUARD_NOTICE", "required": false, "description": "交 Agent 时声明不可信输入与只读问答，默认 true" },
     { "key": "WEBHOOK_INLINE_GUARD", "required": false, "description": "webhook 模式把安全约束拼进 message（原文放 raw_message），默认 true" },
     { "key": "SANITIZE_AGENT_OUTPUT", "required": false, "description": "Agent 回复含执行痕迹时替换为安全话术，默认 true" },
+    { "key": "KNOWLEDGE_REQUIRE_SOURCE", "required": false, "description": "严格模式：Agent 首行未声明 [来源:本地|服务端|通用] 时追加 AI 生成说明，默认 true" },
     { "key": "MCP_ENABLED", "required": false, "description": "是否启用 /mcp 适配层，默认 true" },
     { "key": "MCP_PATH", "required": false, "description": "MCP 端点路径，默认 /mcp" }
   ],
