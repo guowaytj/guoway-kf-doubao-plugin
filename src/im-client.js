@@ -9,7 +9,7 @@
  *
  * 协议要点（服务端 handlers/bot、common/websocket）：
  *   - 同一 Bot 只保留最新一条 WebSocket；重复连接会踢掉旧连接
- *   - 收到消息后需在 45s 内回复或转人工，否则服务端回退内置机器人/兜底提示
+ *   - 收到消息后需在 60s 内回复或转人工，否则服务端回退内置机器人/兜底提示
  */
 import WebSocket from 'ws';
 import { logger, maskId } from './logger.js';

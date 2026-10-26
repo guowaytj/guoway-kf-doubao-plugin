@@ -9,7 +9,7 @@
  *   - 同一会话串行处理，回复不乱序；全局并发受控
  *   - client_msg_id 使用访客消息的 msg_id，网络重试不会重复发消息
  *   - 本地按 msg_id 去重，断线重连后的重复推送不会触发二次回复
- *   - Agent 30s 内超时兜底，保证早于服务端 45s 的投递确认窗口
+ *   - Agent 50s 内超时兜底，保证早于服务端 60s 的投递确认窗口
  */
 import { loadConfig } from './config.js';
 import { logger, maskId } from './logger.js';
@@ -229,7 +229,7 @@ function handleIncoming(data) {
       }
 
       // 纯问候：直接回确定性接待语，不进入模型。
-      // 问候走 Agent 时，排队、历史、检索与模型耗时叠加，最容易碰 45s 窗口下限；
+      // 问候走 Agent 时，排队、历史、检索与模型耗时叠加，最容易碰 60s 窗口下限；
       // 秒回同时不占知识库检索与模型配额。
       const greeting = isGreetingText(text);
       if (greeting && config.reply.greetingFastReply) {

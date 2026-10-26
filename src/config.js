@@ -84,9 +84,9 @@ export function loadConfig() {
     fail('AGENT_MODE=ark 时必须配置 ARK_API_KEY 与 ARK_MODEL');
   }
 
-  const timeoutMs = int('AGENT_TIMEOUT_MS', 25000);
-  if (timeoutMs < 3000 || timeoutMs > 40000) {
-    fail('AGENT_TIMEOUT_MS 建议在 3000-40000 之间（服务端 45s 未回复会兜底）');
+  const timeoutMs = int('AGENT_TIMEOUT_MS', 50000);
+  if (timeoutMs < 3000 || timeoutMs > 55000) {
+    fail('AGENT_TIMEOUT_MS 建议在 3000-55000 之间（服务端 60s 未回复会兜底）');
   }
 
   const mcpEnabled = bool('MCP_ENABLED', true);
@@ -139,7 +139,7 @@ export function loadConfig() {
       knowledgeRequireSource: bool('KNOWLEDGE_REQUIRE_SOURCE', true),
       transferOnError: bool('TRANSFER_ON_ERROR', false),
       transferOnUnsupported: bool('TRANSFER_ON_UNSUPPORTED', true),
-      // 纯问候由插件直接秒回，不调用 Agent：Agent 慢时「你好」最容易被 45s 窗口判超时
+      // 纯问候由插件直接秒回，不调用 Agent：Agent 慢时「你好」最容易被 60s 窗口判超时
       greetingFastReply: bool('GREETING_FAST_REPLY', true),
       // 纯问候不检索知识库：必然未命中，白等最长 3s 会吃掉回复窗口
       // （仅在关闭 greetingFastReply、问候仍交给 Agent 时生效）
