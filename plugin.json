@@ -1,7 +1,7 @@
 {
   "id": "guoway-bot-bridge",
   "name": "豆包办公 · 果唯云客服桥接插件",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "把果唯云客服的访客消息转交给豆包办公智能体/豆包大模型处理，并把结果回复给访客；支持关键词转人工与主动发消息工具。",
   "runtime": {
     "type": "node",
@@ -26,6 +26,11 @@
       "description": "命中关键词或 Agent 判断需要人工介入时调用转人工接口"
     },
     {
+      "id": "im.session.events",
+      "name": "会话事件",
+      "description": "订阅 session_transfer / session_closed，坐席接入或会话关闭后立即停止回复该会话"
+    },
+    {
       "id": "im.history.read",
       "name": "读取会话历史",
       "description": "调用 GET /api/v1/bot/sessions/{id}/messages 为 Agent 补充多轮上下文"
@@ -37,7 +42,7 @@
     }
   ],
   "events": {
-    "inbound": ["bot_message_receive"],
+    "inbound": ["bot_message_receive", "session_transfer", "session_closed"],
     "outbound": ["bot_message_reply", "transfer_to_human"]
   },
   "tools": [

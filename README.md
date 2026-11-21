@@ -14,6 +14,7 @@
 - 处理：三种 Agent 模式（回显 / Webhook 智能体 / 豆包 Ark 大模型）
 - 回复：HTTP 接口回复访客，`client_msg_id` 幂等，失败自动兜底
 - 转人工：关键词直达人工，Agent 也可主动要求转人工
+- 会话事件：监听 `session_transfer` / `session_closed`，坐席接入或会话关闭后立即停止回复；转人工接口返回的排队态势写入日志
 - 工具：对外提供「发消息 / 转人工 / 拉历史」接口，供豆包智能体回调
 - MCP：内置 Streamable HTTP 适配层，豆包工作桌面版可直接添加为自定义连接器
 
@@ -28,6 +29,7 @@ doubao-plugin/
 │   ├── agent.js          Agent 适配器：echo / webhook / ark
 │   ├── guard.js          访客输入护栏：命令/注入拦截、只读约束、回复痕迹过滤
 │   ├── session-store.js  会话上下文（内存，带 TTL 与容量上限）
+│   ├── session-mute.js   转人工/会话关闭后的静默表（30 分钟 TTL 自动解除）
 │   ├── queue.js          会话级串行 + 全局并发控制
 │   ├── http-server.js    健康检查、REST 工具接口与 MCP 路由
 │   ├── mcp-server.js     MCP 适配层（Streamable HTTP + JSON-RPC 2.0）
@@ -37,6 +39,10 @@ doubao-plugin/
 │   └── uuid.js           UUID v7（WS 首帧要求）
 ├── test/
 │   ├── guard.test.mjs    护栏与配置单测
+│   ├── history.test.mjs  历史拉取与分页单测
+│   ├── knowledge.test.mjs 知识库检索与熔断单测
+│   ├── session-store.test.mjs 会话上下文本地裁剪单测
+│   ├── events.test.mjs   会话事件、静默表与工具拦截单测
 │   └── e2e.mjs           端到端回归（真实服务端 + 真实访客会话）
 ├── plugin.json           插件清单（能力、配置、工具）
 ├── openapi.json          工具接口 OpenAPI（供智能体平台导入）
@@ -95,7 +101,7 @@ curl http://127.0.0.1:18090/healthz
 }
 ```
 
-`replied` 统计所有成功发出的回复，包括 Agent 回复、兜底文案与工具接口主动发送的消息；`transferred` 包含关键词、Agent 请求与工具接口三种转人工来源。
+`replied` 统计所有成功发出的回复，包括 Agent 回复、兜底文案与工具接口主动发送的消息；`transferred` 包含关键词、Agent 请求与工具接口三种转人工来源；`sessionEvents` / `muted` 统计收到的会话事件与因此丢弃的消息，`muted_sessions` 是当前静默中的会话数。
 
 ### 5. 端到端回归（可选）
 
@@ -311,6 +317,7 @@ WantedBy=multi-user.target
 | 日志反复 `Bot 凭证无效` | Bot 是否被禁用；密钥是否被重置（重置后旧密钥立即失效） |
 | `WebSocket 认证失败` | `BOT_ID` 是否为 Bot 的 `bot_id`（不是数据库主键 id） |
 | 访客收不到回复，健康检查 `replied` 不增长 | 会话是否已转人工（`serve_type=2`）；`counters.failed` 是否增长 |
+| 转人工后 Bot 又发消息 | 检查 `counters.muted` 与 `muted_sessions` 是否增长；会话事件丢失时由消息体 `serve_status` 兜底，静默 30 分钟后自动解除 |
 | 日志出现 `重复推送已忽略` | 正常去重，说明重连后服务端重投 |
 | 工具接口 401 | `TOOL_TOKEN` 不一致；未配置时只允许本机访问 |
 | MCP 客户端连不上或 401 | 确认 `MCP_ENABLED=true`；配置了 `TOOL_TOKEN` 时客户端需带 Bearer Header，否则留空仅本机使用 |

@@ -1,6 +1,6 @@
 {
   "name": "doubao-office-im-plugin",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "豆包办公插件：通过 WebSocket 接收果唯云客服 Bot 消息，交给豆包 / 自建 Agent 处理后回复访客",
@@ -27,7 +27,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "LOG_LEVEL=debug node src/index.js",
-    "test": "node --test test/guard.test.mjs test/session-store.test.mjs test/history.test.mjs test/knowledge.test.mjs",
+    "test": "node --test test/guard.test.mjs test/session-store.test.mjs test/history.test.mjs test/knowledge.test.mjs test/events.test.mjs",
     "test:e2e": "node test/e2e.mjs"
   },
   "dependencies": {

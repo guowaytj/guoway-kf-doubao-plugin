@@ -16,8 +16,8 @@ import { createTools } from './tools.js';
 import { createMcpHandler } from './mcp-server.js';
 import { logger, maskId } from './logger.js';
 
-export function createPluginServer({ config, imClient, getStats, onSent, onTransferred }) {
-  const tools = createTools({ imClient, onSent, onTransferred });
+export function createPluginServer({ config, imClient, getStats, isMuted, onSent, onTransferred }) {
+  const tools = createTools({ imClient, isMuted, onSent, onTransferred });
   const handleMcp = config.mcp.enabled ? createMcpHandler({ config, tools }) : null;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);

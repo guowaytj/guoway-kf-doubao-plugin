@@ -6,6 +6,7 @@
  *   - 建立 WebSocket，首帧携带 Authorization 完成认证，接收 bot_message_receive
  *   - 断线自动重连（指数退避 + 抖动），token 失效时自动刷新
  *   - 调用 HTTP 接口回复访客、转人工、拉取历史消息
+ *   - 接收 session_transfer / session_closed 会话事件，转人工或关闭后停止回复
  *
  * 协议要点（服务端 handlers/bot、common/websocket）：
  *   - 同一 Bot 只保留最新一条 WebSocket；重复连接会踢掉旧连接
@@ -27,9 +28,10 @@ export class ApiError extends Error {
 }
 
 export class ImClient {
-  constructor(config, { onMessage }) {
+  constructor(config, { onMessage, onSessionEvent }) {
     this.cfg = config;
     this.onMessage = onMessage;
+    this.onSessionEvent = onSessionEvent;
 
     this.token = '';
     this.tenant = null;
@@ -392,6 +394,15 @@ export class ImClient {
   handleNotify(frame) {
     if (frame.event === 'bot_auth_revoked') {
       logger.warn('Bot 授权已被吊销（禁用/删除/重置密钥），等待配置更新');
+      return;
+    }
+    // 坐席接入 / 会话关闭：通知业务层立即停止本会话的 Bot 回复，不等下一条消息的 serve_status
+    if (frame.event === 'session_transfer' || frame.event === 'session_closed') {
+      try {
+        this.onSessionEvent?.(frame.event, frame.data || {});
+      } catch (err) {
+        logger.error('会话事件回调异常', { err });
+      }
       return;
     }
     if (frame.event !== 'bot_message_receive') {

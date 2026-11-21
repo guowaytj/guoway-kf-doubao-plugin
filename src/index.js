@@ -28,6 +28,7 @@ import {
   inspectVisitorText,
   isGreetingText
 } from './guard.js';
+import { createMuteStore } from './session-mute.js';
 
 const config = loadConfig();
 logger.setLevel(config.logLevel);
@@ -42,7 +43,9 @@ const stats = {
   duplicates: 0,
   blocked: 0,
   filtered: 0,
-  greeting: 0
+  greeting: 0,
+  sessionEvents: 0,
+  muted: 0
 };
 
 const sessionStore = new SessionStore({
@@ -52,6 +55,8 @@ const sessionStore = new SessionStore({
 });
 const queue = new KeyedQueue({ concurrency: config.reply.maxConcurrency });
 const agent = createAgent(config);
+// 转人工 / 会话关闭后的静默表，TTL 到期自动解除，避免事件丢失时永久失联
+const muted = createMuteStore();
 
 // ---------------------------------------------------------------- 去重
 
@@ -108,7 +113,7 @@ function consumeKnowledgeState(sessionId) {
 
 // ---------------------------------------------------------------- 消息处理
 
-const im = new ImClient(config, { onMessage: handleIncoming });
+const im = new ImClient(config, { onMessage: handleIncoming, onSessionEvent: handleSessionEvent });
 
 function matchTransferKeyword(text) {
   const lower = String(text || '').toLowerCase();
@@ -116,9 +121,45 @@ function matchTransferKeyword(text) {
 }
 
 async function transfer(sessionId, reason) {
-  await im.transferToHuman(sessionId);
+  const data = await im.transferToHuman(sessionId);
   stats.transferred += 1;
-  logger.info('已转人工', { session_id: maskId(sessionId), reason });
+  // 转人工成功后立即静默本会话：WS 事件可能延迟，等待期间的在飞回复不应再发出
+  muted.mute(sessionId, `bot_transfer:${reason}`);
+  logger.info('已转人工', { session_id: maskId(sessionId), reason, queue: data?.queue ?? null });
+}
+
+/**
+ * 会话静默拦截：转人工 / 会话关闭后不再发送 Bot 消息。
+ * 返回 false 表示已丢弃，避免调用方把拦截当成功。
+ */
+async function sendReply(sessionId, content, clientMsgId) {
+  if (muted.isMuted(sessionId)) {
+    stats.muted += 1;
+    logger.info('会话已转人工或已关闭，丢弃待发送回复', { session_id: maskId(sessionId) });
+    return false;
+  }
+  await im.sendMessage({ sessionId, content, clientMsgId });
+  return true;
+}
+
+/**
+ * 服务端会话事件（WS notify）：
+ *   session_transfer 坐席已接入；session_closed 会话已结束。
+ * 事件只是加速通道，缺失时由消息体的 serve_status 兜底。
+ */
+function handleSessionEvent(event, data) {
+  if (event !== 'session_transfer' && event !== 'session_closed') return false;
+  const sessionId = String(data?.session_id || '');
+  if (!sessionId) return false;
+  stats.sessionEvents += 1;
+  const reason = String(data?.reason || '') || (event === 'session_transfer' ? 'agent_accepted' : 'closed');
+  muted.mute(sessionId, `${event}:${reason}`);
+  logger.info('会话已转人工或已关闭，Bot 停止回复', {
+    event,
+    reason,
+    session_id: maskId(sessionId)
+  });
+  return true;
 }
 
 async function loadHistory(sessionId, currentMsgId) {
@@ -177,6 +218,13 @@ function handleIncoming(data) {
     return;
   }
 
+  // WS 会话事件先到而消息体的 serve_status 尚未刷新时，仍按静默处理
+  if (muted.isMuted(sessionId)) {
+    stats.muted += 1;
+    logger.debug('会话已转人工或已关闭，忽略消息', { session_id: maskId(sessionId) });
+    return;
+  }
+
   stats.received += 1;
 
   const msgType = Number(data.msg_type || 1);
@@ -185,10 +233,17 @@ function handleIncoming(data) {
 
   queue
     .run(sessionId, async () => {
+      // 排队期间可能已被坐席接入或会话已关闭：不再进入 Agent
+      if (muted.isMuted(sessionId)) {
+        stats.muted += 1;
+        logger.info('会话已转人工或已关闭，跳过排队消息', { session_id: maskId(sessionId), msg_id: msgId });
+        return;
+      }
+
       // 非文本消息：按配置转人工或给出提示
       if (msgType !== 1 && msgType !== 6) {
         const hint = '已收到您的文件/图片，正在为您转接人工客服，请稍候。';
-        await im.sendMessage({ sessionId, content: hint, clientMsgId: msgId });
+        await sendReply(sessionId, hint, msgId);
         stats.replied += 1;
         if (config.reply.transferOnUnsupported) {
           await transfer(sessionId, 'unsupported_message_type');
@@ -218,11 +273,7 @@ function handleIncoming(data) {
             rule: verdict.ruleId,
             reason: verdict.reason
           });
-          await im.sendMessage({
-            sessionId,
-            content: config.reply.commandBlockReply,
-            clientMsgId: msgId
-          });
+          await sendReply(sessionId, config.reply.commandBlockReply, msgId);
           stats.replied += 1;
           return;
         }
@@ -234,11 +285,7 @@ function handleIncoming(data) {
       const greeting = isGreetingText(text);
       if (greeting && config.reply.greetingFastReply) {
         const greetTenant = await im.ensureTenant().catch(() => null);
-        await im.sendMessage({
-          sessionId,
-          content: buildGreetingReply(greetTenant),
-          clientMsgId: msgId
-        });
+        await sendReply(sessionId, buildGreetingReply(greetTenant), msgId);
         stats.greeting += 1;
         stats.replied += 1;
         logger.info('纯问候直接秒回，未调用 Agent', {
@@ -293,7 +340,7 @@ function handleIncoming(data) {
       } catch (err) {
         stats.failed += 1;
         logger.error('Agent 处理失败，发送兜底提示', { session_id: maskId(sessionId), agent: agent.name, err });
-        await im.sendMessage({ sessionId, content: config.reply.fallback, clientMsgId: `${msgId}-fallback` });
+        await sendReply(sessionId, config.reply.fallback, `${msgId}-fallback`);
         stats.replied += 1;
         if (config.reply.transferOnError) {
           await transfer(sessionId, 'agent_error');
@@ -349,7 +396,7 @@ function handleIncoming(data) {
             })
           : parsedReply.text;
 
-      await im.sendMessage({ sessionId, content: outbound, clientMsgId: msgId });
+      await sendReply(sessionId, outbound, msgId);
       if (config.reply.historyLimit > 0) {
         sessionStore.append(sessionId, 'user', text);
         // 历史存未加标记的原文：标记只用于出站，避免模型后续模仿
@@ -369,7 +416,7 @@ function handleIncoming(data) {
       stats.failed += 1;
       logger.error('处理消息失败', { session_id: maskId(sessionId), msg_id: msgId, err });
       try {
-        await im.sendMessage({ sessionId, content: config.reply.fallback, clientMsgId: `${msgId}-fallback` });
+        await sendReply(sessionId, config.reply.fallback, `${msgId}-fallback`);
         stats.replied += 1;
       } catch (sendErr) {
         logger.error('兜底消息发送失败', { session_id: maskId(sessionId), err: sendErr });
@@ -393,6 +440,7 @@ function getStats() {
     queue: queue.status,
     sessions: sessionStore.size,
     counters: { ...stats },
+    muted_sessions: muted.size,
     im: im.getStatus()
   };
 }
@@ -401,11 +449,18 @@ const httpServer = createPluginServer({
   config,
   imClient: im,
   getStats,
+  isMuted: muted.isMuted,
   onSent: () => {
     stats.replied += 1;
   },
-  onTransferred: () => {
+  onTransferred: (sessionId, data) => {
     stats.transferred += 1;
+    // 工具（REST / MCP）发起的转人工同样立即静默，避免智能体继续往该会话发消息
+    if (sessionId) muted.mute(String(sessionId), 'tool_transfer');
+    logger.info('工具接口转人工，Bot 停止回复', {
+      session_id: maskId(String(sessionId || '')),
+      queue: data?.queue ?? null
+    });
   }
 });
 
@@ -445,6 +500,7 @@ async function shutdown(signal) {
   logger.info('收到退出信号，正在关闭插件', { signal });
   httpServer.close(() => logger.info('插件 HTTP 已关闭'));
   await im.stop();
+  muted.clear();
   setTimeout(() => process.exit(0), 300).unref();
 }
 
